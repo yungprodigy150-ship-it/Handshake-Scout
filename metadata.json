@@ -1,0 +1,6 @@
+{
+  "name": "Handshake Scout",
+  "description": "Autonomous AI growth and internet operations platform with live browser control, multi-provider AI routing, lead intelligence, outreach, and persistent organizational memory.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,378 @@
+{
+  "entities": {
+    "Mission": {
+      "title": "Mission",
+      "description": "Autonomous objective interpreted by the Executive Agent and executed through the Autonomy Engine.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "objective": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "PLANNING", "RUNNING", "WAITING_FOR_APPROVAL", "COMPLETED", "FAILED", "CANCELLED"]
+        },
+        "priority": { "type": "string", "enum": ["LOW", "NORMAL", "HIGH", "CRITICAL"] },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "planSummary": { "type": "string", "maxLength": 4000 },
+        "tasks": { "type": "array", "description": "Up to 20 structured agent step maps." },
+        "assignedAgents": { "type": "array", "description": "Up to 10 agent role keys." },
+        "approvalReason": { "type": "string", "maxLength": 1000 },
+        "resultSummary": { "type": "string", "maxLength": 8000 },
+        "errorMessage": { "type": "string", "maxLength": 2000 },
+        "estimatedCostUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "objective", "status", "priority", "tasks", "assignedAgents", "estimatedCostUsd", "createdAt", "updatedAt"]
+    },
+    "BusinessProfile": {
+      "title": "BusinessProfile",
+      "description": "Product or organization profile promoted by Handshake Scout.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "tagline": { "type": "string", "maxLength": 240 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "websiteUrl": { "type": "string", "maxLength": 500 },
+        "productsAndServices": { "type": "string", "maxLength": 2000 },
+        "targetAudience": { "type": "string", "maxLength": 1000 },
+        "geographicMarkets": { "type": "string", "maxLength": 500 },
+        "valueProposition": { "type": "string", "maxLength": 2000 },
+        "brandIdentity": { "type": "string", "maxLength": 2000 },
+        "marketingObjectives": { "type": "string", "maxLength": 2000 },
+        "communicationGuidelines": { "type": "string", "maxLength": 2000 },
+        "isPrimary": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "description", "isPrimary", "createdAt", "updatedAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Discovered business or customer prospect with deduplication key and outreach state.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "dedupeKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "prospectType": { "type": "string", "enum": ["WORKER", "EMPLOYER", "OTHER"] },
+        "prospectName": { "type": "string", "maxLength": 160 },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "publicProfile": { "type": "string", "maxLength": 500 },
+        "website": { "type": "string", "maxLength": 500 },
+        "location": { "type": "string", "maxLength": 200 },
+        "businessCategory": { "type": "string", "maxLength": 120 },
+        "potentialNeeds": { "type": "string", "maxLength": 2000 },
+        "researchFindings": { "type": "string", "maxLength": 4000 },
+        "relevanceScore": { "type": "number" },
+        "contactChannel": { "type": "string", "maxLength": 300 },
+        "status": {
+          "type": "string",
+          "enum": ["DISCOVERED", "QUALIFIED", "OUTREACH_PREPARED", "CONTACTED", "RESPONDED", "INTERESTED", "CONVERTED", "OPTED_OUT"]
+        },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "discoveryDate": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "dedupeKey", "businessName", "relevanceScore", "status", "createdAt", "updatedAt"]
+    },
+    "OutreachMessage": {
+      "title": "OutreachMessage",
+      "description": "Personalized outreach message draft, sent communication, or logged response.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "leadId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leadBusinessName": { "type": "string", "maxLength": 200 },
+        "campaignId": { "type": "string", "maxLength": 128 },
+        "channel": { "type": "string", "enum": ["EMAIL", "SOCIAL", "WEB_FORM", "MANUAL"] },
+        "recipient": { "type": "string", "maxLength": 300 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 6000 },
+        "status": {
+          "type": "string",
+          "enum": ["DRAFT", "WAITING_APPROVAL", "APPROVED", "SENT", "REPLIED", "OPTED_OUT", "FAILED"]
+        },
+        "followUpDate": { "type": "string", "maxLength": 64 },
+        "replyNotes": { "type": "string", "maxLength": 2000 },
+        "conversationHistory": { "type": "array", "description": "Up to 20 timestamped conversation entries." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "leadId", "channel", "subject", "body", "status", "createdAt", "updatedAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Growth campaign with product context, audience, geographic scope, and execution strategy.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "audienceSegment": { "type": "string", "enum": ["WORKERS", "EMPLOYERS", "TWO_SIDED"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "productDescription": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "targetAudience": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "geographicMarket": { "type": "string", "maxLength": 200 },
+        "objective": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "strategySummary": { "type": "string", "maxLength": 6000 },
+        "status": { "type": "string", "enum": ["DRAFT", "PLANNED", "WAITING_APPROVAL", "ACTIVE", "PAUSED", "COMPLETED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "productDescription", "targetAudience", "objective", "status", "createdAt", "updatedAt"]
+    },
+    "ContentAsset": {
+      "title": "ContentAsset",
+      "description": "Saved marketing asset such as ad copy, social post, video script, or calendar item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "assetType": {
+          "type": "string",
+          "enum": ["SOCIAL_POST", "AD_COPY", "VIDEO_SCRIPT", "GRAPHIC_PROMPT", "CAMPAIGN_CONCEPT", "CALENDAR_ITEM"]
+        },
+        "campaignId": { "type": "string", "maxLength": 128 },
+        "platform": { "type": "string", "maxLength": 100 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 12000 },
+        "visualSpec": { "type": "string", "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["DRAFT", "APPROVED", "PUBLISHED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "assetType", "content", "status", "createdAt", "updatedAt"]
+    },
+    "BrandAccount": {
+      "title": "BrandAccount",
+      "description": "Authorized or proposed digital brand account tracked in the Account Registry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platform": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "platformUrl": { "type": "string", "maxLength": 500 },
+        "handle": { "type": "string", "maxLength": 120 },
+        "purpose": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["PROPOSED", "WAITING_APPROVAL", "ACTIVE", "SUSPENDED", "DISCONNECTED"] },
+        "registrationChecklist": { "type": "array", "description": "Up to 15 registration steps." },
+        "lastActivity": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "platform", "status", "registrationChecklist", "createdAt", "updatedAt"]
+    },
+    "AIProviderConfig": {
+      "title": "AIProviderConfig",
+      "description": "Non-secret metadata and test status for AI providers.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "endpointUrl": { "type": "string", "maxLength": 500 },
+        "selectedModel": { "type": "string", "maxLength": 160 },
+        "costTier": { "type": "string", "enum": ["FREE_TIER", "LOCAL_FREE", "PAYG", "UNVERIFIED"] },
+        "status": { "type": "string", "enum": ["OPERATIONAL", "MISSING_CREDENTIALS", "UNREACHABLE", "UNTESTED"] },
+        "lastError": { "type": "string", "maxLength": 1000 },
+        "lastLatencyMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "providerKey", "displayName", "costTier", "status", "createdAt", "updatedAt"]
+    },
+    "AgentConfig": {
+      "title": "AgentConfig",
+      "description": "Model routing and operational configuration for each specialized agent.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roleKey": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mandate": { "type": "string", "maxLength": 1000 },
+        "preferredProvider": { "type": "string", "maxLength": 64 },
+        "preferredModel": { "type": "string", "maxLength": 160 },
+        "fallbackProvider": { "type": "string", "maxLength": 64 },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "roleKey", "name", "preferredProvider", "preferredModel", "enabled", "createdAt", "updatedAt"]
+    },
+    "DiscoveredTool": {
+      "title": "DiscoveredTool",
+      "description": "External tool or open-source software evaluated by the Tool Discovery Agent.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 100 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "pricingModel": { "type": "string", "enum": ["OPEN_SOURCE", "FREE_TIER", "FREEMIUM", "PAID"] },
+        "requiredCredentials": { "type": "string", "maxLength": 400 },
+        "compatibilitySummary": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["EVALUATED", "WAITING_APPROVAL", "REGISTERED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "pricingModel", "status", "createdAt", "updatedAt"]
+    },
+    "MemoryEntry": {
+      "title": "MemoryEntry",
+      "description": "Persistent organizational knowledge shared across agents and sessions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["RESEARCH", "STRATEGY", "DECISION", "IDENTITY", "TOOLING", "EXECUTION"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "tags": { "type": "array", "description": "Up to 10 short topic tags." },
+        "sourceAgent": { "type": "string", "maxLength": 64 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "discoveryDate": { "type": "string", "maxLength": 64 },
+        "confidence": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "category", "title", "content", "tags", "createdAt", "updatedAt"]
+    },
+    "OrgSettings": {
+      "title": "OrgSettings",
+      "description": "Internet Identity persona, zero-budget guardrails, and approval settings for the operator.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "missionStatement": { "type": "string", "maxLength": 2000 },
+        "communicationStyle": { "type": "string", "maxLength": 1000 },
+        "transparencyDisclosure": { "type": "string", "maxLength": 1000 },
+        "monthlyBudgetUsd": { "type": "number" },
+        "requireApprovalAccountCreation": { "type": "boolean" },
+        "requireApprovalOutreach": { "type": "boolean" },
+        "requireApprovalPaidServices": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "orgName", "monthlyBudgetUsd", "requireApprovalAccountCreation", "requireApprovalOutreach", "requireApprovalPaidServices", "createdAt", "updatedAt"]
+    },
+    "ExecutionLog": {
+      "title": "ExecutionLog",
+      "description": "Immutable operational audit record of real agent, browser, and API executions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "missionId": { "type": "string", "maxLength": 128 },
+        "agentRole": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "outcome": { "type": "string", "enum": ["SUCCESS", "FAILED", "WAITING_APPROVAL", "INFO"] },
+        "detail": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "agentRole", "action", "outcome", "createdAt"]
+    },
+    "IntegrationRecord": {
+      "title": "IntegrationRecord",
+      "description": "Persisted state of an audited integration or infrastructure connector (non-secret).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "integrationKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["AI_PROVIDER", "COMMUNICATION", "BROWSER", "DATABASE", "HOSTING", "AUTOMATION"] },
+        "mandatory": { "type": "boolean" },
+        "configured": { "type": "boolean" },
+        "validFormat": { "type": "boolean" },
+        "connectivityStatus": { "type": "string", "enum": ["OPERATIONAL", "MISSING_CREDENTIALS", "INVALID_CONFIG", "UNREACHABLE", "UNTESTED"] },
+        "freeTierLimit": { "type": "string", "maxLength": 500 },
+        "missingVars": { "type": "array", "description": "Up to 10 missing environment variable names." },
+        "recommendedAlternative": { "type": "string", "maxLength": 500 },
+        "errorDetail": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "integrationKey", "name", "category", "mandatory", "configured", "validFormat", "connectivityStatus", "missingVars", "createdAt", "updatedAt"]
+    },
+    "SelfConfigReport": {
+      "title": "SelfConfigReport",
+      "description": "Append-only Self-Configuration and Self-Improvement execution report.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attempted": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "whyNeeded": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "toolUsed": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "succeeded": { "type": "boolean" },
+        "incompleteSummary": { "type": "string", "maxLength": 4000 },
+        "requiresHumanIntervention": { "type": "boolean" },
+        "recommendations": { "type": "array", "description": "Up to 10 actionable recommendation strings." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "attempted", "whyNeeded", "toolUsed", "succeeded", "requiresHumanIntervention", "recommendations", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/missions/{missionId}": {
+      "schema": { "$ref": "#/entities/Mission" },
+      "description": "Autonomous missions owned by the authenticated operator."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessProfile" },
+      "description": "Promoted business profiles managed by Handshake Scout."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Prospect leads discovered and qualified by the Lead Hunter."
+    },
+    "/outreachMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/OutreachMessage" },
+      "description": "Outreach drafts, approved dispatches, and conversation logs."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Marketing campaigns planned and executed by Campaign Agent."
+    },
+    "/contentAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/ContentAsset" },
+      "description": "Saved creative and marketing assets produced by Content Studio."
+    },
+    "/brandAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BrandAccount" },
+      "description": "Account Registry tracking proposed and active brand channels."
+    },
+    "/aiProviders/{providerId}": {
+      "schema": { "$ref": "#/entities/AIProviderConfig" },
+      "description": "AI provider non-secret configuration and verified test state."
+    },
+    "/agentConfigs/{agentId}": {
+      "schema": { "$ref": "#/entities/AgentConfig" },
+      "description": "Specialized AI workforce model routing configuration."
+    },
+    "/discoveredTools/{toolId}": {
+      "schema": { "$ref": "#/entities/DiscoveredTool" },
+      "description": "Tool Registry discovered and evaluated by Tool Discovery Agent."
+    },
+    "/memoryEntries/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryEntry" },
+      "description": "Persistent cross-session organizational memory."
+    },
+    "/orgSettings/{userId}": {
+      "schema": { "$ref": "#/entities/OrgSettings" },
+      "description": "Operator organization identity and budget/approval settings."
+    },
+    "/executionLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ExecutionLog" },
+      "description": "Auditable execution history records."
+    },
+    "/integrationRegistry/{integrationId}": {
+      "schema": { "$ref": "#/entities/IntegrationRecord" },
+      "description": "Persistent integration registry tracked by Self-Configuration Engine."
+    },
+    "/selfConfigReports/{reportId}": {
+      "schema": { "$ref": "#/entities/SelfConfigReport" },
+      "description": "Immutable self-configuration and self-improvement activity reports."
+    }
+  }
+}
