@@ -1,10 +1,14 @@
 import { Type, type Schema } from '@google/genai';
 import {
+  extractJsonFromModelOutput,
   generateWithRouting,
   inspectProviderInventory,
   runGroundedResearch,
   testProviderConnection,
+  type AgentProviderPreference,
   type ProviderKey,
+  type ProviderSwitchEvent,
+  type TaskCategory,
 } from './aiProviders.ts';
 import { navigateBrowserTab, openResearchTabs, searchWithBrowser } from './browserEngine.ts';
 import {
@@ -40,6 +44,30 @@ export type StepActionType =
   | 'SELF_CONFIG_AUDIT'
   | 'INFRA_RESEARCH';
 
+export const ACTION_TO_TASK_CATEGORY: Record<StepActionType, TaskCategory> = {
+  SEARCH_GROUNDING: 'RESEARCH_GROUNDED',
+  BROWSER_VISIT: 'BROWSER_EXTRACTION',
+  LEAD_EXTRACT: 'LEAD_DISCOVERY',
+  TOOL_DISCOVERY: 'RESEARCH_GROUNDED',
+  CONTENT_GENERATE: 'CONTENT_WRITING',
+  CAMPAIGN_PLAN: 'CAMPAIGN_STRATEGY',
+  GROWTH_STRATEGY: 'CAMPAIGN_STRATEGY',
+  OUTREACH_DRAFT: 'OUTREACH_WRITING',
+  ACCOUNT_PROPOSE: 'EXECUTIVE_PLANNING',
+  PROVIDER_AUDIT: 'CODE_TECH_SYSTEMS',
+  ANALYTICS_REVIEW: 'ANALYTICS_REASONING',
+  SELF_CONFIG_AUDIT: 'CODE_TECH_SYSTEMS',
+  INFRA_RESEARCH: 'RESEARCH_GROUNDED',
+};
+
+export interface StepProviderFailureRecord {
+  providerKey: ProviderKey | 'unknown';
+  model: string;
+  status: string;
+  error: string;
+  timestamp: string;
+}
+
 export interface PlannedTaskStep {
   stepId: string;
   title: string;
@@ -51,6 +79,11 @@ export interface PlannedTaskStep {
   dependsOnStepIds?: string[];
   status: 'PENDING' | 'RUNNING' | 'WAITING_FOR_APPROVAL' | 'COMPLETED' | 'FAILED';
   outputSummary?: string;
+  selectedProvider?: ProviderKey;
+  selectedModel?: string;
+  providerFailures?: StepProviderFailureRecord[];
+  recoveryAttempts?: number;
+  retryHistory?: string[];
 }
 
 export interface MissionPlanResponse {
@@ -144,17 +177,83 @@ const VALID_ACTIONS = new Set<StepActionType>([
   'INFRA_RESEARCH',
 ]);
 
+export const AGENT_CAPABILITIES_CATALOG: Array<{
+  roleKey: AgentRoleKey;
+  capabilities: string[];
+  tools: string[];
+}> = [
+  {
+    roleKey: 'EXECUTIVE',
+    capabilities: ['Objective Decomposition', 'Dependency Scheduling', 'Budget & Approval Governance', 'Multi-Agent Coordination'],
+    tools: ['Mission Planner', 'Background Runner', 'Approval Gate'],
+  },
+  {
+    roleKey: 'RESEARCH',
+    capabilities: ['Live Web Search Grounding', 'Chromium Search Fallback', 'Market & Competitor Intelligence', 'Source Confidence Scoring'],
+    tools: ['Google Search Grounding', 'DuckDuckGo Chromium Fallback', 'Memory Store'],
+  },
+  {
+    roleKey: 'BROWSER',
+    capabilities: ['Headless Chromium Control', 'DOM & Contact Extraction', 'Screenshot Capture', 'CAPTCHA/Wall Safe Pause'],
+    tools: ['Playwright Chromium', 'SSRF URL Guard', 'Tab Session Manager'],
+  },
+  {
+    roleKey: 'LEAD_HUNTER',
+    capabilities: ['Worker & Employer Prospect Discovery', 'Domain Deduplication', 'Contact Verification', 'Relevance Scoring'],
+    tools: ['Web Research', 'Playwright Verifier', 'Lead Dedupe Engine'],
+  },
+  {
+    roleKey: 'OUTREACH',
+    capabilities: ['Personalized Intro Drafting', 'Transparent AI Disclosure', 'SMTP & Webhook Dispatch', 'Conversation Tracking'],
+    tools: ['SMTP Transport', 'Outreach Webhook', 'Mailto Handoff'],
+  },
+  {
+    roleKey: 'CONTENT',
+    capabilities: ['Social & Ad Copywriting', 'Video Scripts', 'Graphic Concepting', 'Dynamic Business URL Embedding'],
+    tools: ['Routed AI Generation', 'Content Asset Store'],
+  },
+  {
+    roleKey: 'CAMPAIGN',
+    capabilities: ['Two-Sided Marketplace Campaigns', 'Nationwide Regional Targeting', 'Organic Zero-Budget Strategy'],
+    tools: ['Campaign Planner', 'Business Profile Reader'],
+  },
+  {
+    roleKey: 'GROWTH_STRATEGIST',
+    capabilities: ['Worker vs Employer Balance Analysis', 'Regional Expansion Strategy', 'Conversion Bottleneck Audits'],
+    tools: ['Analytics Context', 'Routed Strategy Synthesis'],
+  },
+  {
+    roleKey: 'AI_SYSTEMS',
+    capabilities: ['Multi-Provider Health Probing', 'Circuit Breaker Monitoring', 'Failover Routing', 'Zero-Budget Guardrails'],
+    tools: ['Provider Probes', 'Env Config Inspector', 'Self-Config Engine'],
+  },
+  {
+    roleKey: 'TOOL_DISCOVERY',
+    capabilities: ['Open-Source Tool Research', 'Free-Tier Evaluation', 'Pricing & Limit Verification'],
+    tools: ['Web Research', 'Browser Doc Reader', 'Tool Registry'],
+  },
+  {
+    roleKey: 'ANALYTICS',
+    capabilities: ['Verified Pipeline Metrics', 'Outreach Reply Tracking', 'Grounded Next-Action Audits'],
+    tools: ['Firestore Telemetry', 'Routed Analysis'],
+  },
+];
+
 export async function planAutonomousMission(input: {
   objective: string;
   businessContext: string;
   memoryContext: string;
   orgIdentity: string;
-  preferredProvider?: ProviderKey;
+  preferredProvider?: AgentProviderPreference;
   preferredModel?: string;
-}): Promise<MissionPlanResponse> {
+  fallbackProvider?: ProviderKey;
+  providerPriorities?: ProviderKey[];
+  allowAutoFailover?: boolean;
+  monthlyBudgetUsd?: number;
+}): Promise<MissionPlanResponse & { providerUsed: ProviderKey; modelUsed: string; providerSwitches: ProviderSwitchEvent[] }> {
   const systemInstruction = `You are the Executive Agent of Handshake Scout, an autonomous zero-budget AI growth and internet operations organization.
 Your job is to interpret the operator's objective and decompose it into 2 to 5 concrete, executable steps using real available capabilities:
-- SEARCH_GROUNDING: Live web search via Gemini Google Search grounding (RESEARCH agent).
+- SEARCH_GROUNDING: Live web search via grounded search or Chromium fallback (RESEARCH agent).
 - BROWSER_VISIT: Live Playwright Chromium visit to a specific https:// URL or DuckDuckGo search (BROWSER agent).
 - LEAD_EXTRACT: Real web research + browser verification to identify public prospects (both WORKER seekers/communities and EMPLOYER small businesses/clients) matching the business profile & geography (LEAD_HUNTER agent).
 - GROWTH_STRATEGY: Analyze two-sided marketplace balance, regional market opportunities (e.g., Kumasi, Takoradi, Tamale, Tema, Cape Coast, Accra, and expansion markets), and strategic priorities (GROWTH_STRATEGIST agent).
@@ -189,12 +288,17 @@ Create an actionable execution plan.`;
   const result = await generateWithRouting({
     prompt,
     systemInstruction,
-    preferredProvider: input.preferredProvider || 'gemini',
-    preferredModel: input.preferredModel || 'gemini-4-hydrogen',
+    preferredProvider: input.preferredProvider || 'auto',
+    preferredModel: input.preferredModel || 'auto',
+    fallbackProvider: input.fallbackProvider,
+    providerPriorities: input.providerPriorities,
+    taskCategory: 'EXECUTIVE_PLANNING',
+    allowAutoFailover: input.allowAutoFailover,
+    monthlyBudgetUsd: input.monthlyBudgetUsd ?? 0,
     responseSchema: PLAN_SCHEMA,
   });
 
-  const parsed = JSON.parse(result.text) as {
+  const parsed = extractJsonFromModelOutput<{
     planSummary: string;
     assignedAgents: string[];
     estimatedCostUsd: number;
@@ -209,7 +313,7 @@ Create an actionable execution plan.`;
       requiresApproval: boolean;
       dependsOnStepIndexes?: number[];
     }>;
-  };
+  }>(result.text);
 
   const tasks: PlannedTaskStep[] = (parsed.tasks || []).slice(0, 6).map((t, idx) => {
     const role = VALID_ROLES.has(t.agentRole as AgentRoleKey)
@@ -256,6 +360,9 @@ Create an actionable execution plan.`;
     requiresInitialApproval: Boolean(parsed.requiresInitialApproval),
     approvalReason: String(parsed.approvalReason || '').slice(0, 500),
     tasks,
+    providerUsed: result.providerUsed,
+    modelUsed: result.modelUsed,
+    providerSwitches: result.providerSwitches,
   };
 }
 
@@ -263,6 +370,9 @@ export interface StepExecutionResult {
   stepId: string;
   status: 'COMPLETED' | 'WAITING_FOR_APPROVAL' | 'FAILED';
   outputSummary: string;
+  providerUsed?: ProviderKey;
+  modelUsed?: string;
+  providerSwitches?: ProviderSwitchEvent[];
   artifacts: {
     leads?: Array<{
       prospectType: 'WORKER' | 'EMPLOYER' | 'OTHER';
@@ -339,11 +449,24 @@ export async function executeMissionStep(input: {
   orgIdentity: string;
   priorStepOutputs: string;
   approved?: boolean;
-  preferredProvider?: ProviderKey;
+  preferredProvider?: AgentProviderPreference;
   preferredModel?: string;
+  fallbackProvider?: ProviderKey;
+  providerPriorities?: ProviderKey[];
+  allowAutoFailover?: boolean;
+  monthlyBudgetUsd?: number;
   analyticsContext?: Record<string, number>;
 }): Promise<StepExecutionResult> {
   const { step } = input;
+  const routingPrefs = {
+    preferredProvider: input.preferredProvider || 'auto',
+    preferredModel: input.preferredModel || 'auto',
+    fallbackProvider: input.fallbackProvider,
+    providerPriorities: input.providerPriorities,
+    taskCategory: ACTION_TO_TASK_CATEGORY[step.actionType] || ('CONTENT_WRITING' as TaskCategory),
+    allowAutoFailover: input.allowAutoFailover,
+    monthlyBudgetUsd: input.monthlyBudgetUsd ?? 0,
+  };
 
   if (step.requiresApproval && !input.approved) {
     return {
@@ -359,7 +482,8 @@ export async function executeMissionStep(input: {
       const discoveryDate = new Date().toISOString();
       const research = await runGroundedResearch(
         `Objective: ${input.objective}\nFocus Query: ${step.targetQueryOrUrl}\nBusiness Context: ${input.businessContext}`,
-        `You are the Research Agent for Handshake Scout. Return clear, factual findings with verified insights, discovery confidence, and real source URLs. Never fabricate facts.`
+        `You are the Research Agent for Handshake Scout. Return clear, factual findings with verified insights, discovery confidence, and real source URLs. Never fabricate facts.`,
+        { uid: input.uid, ...routingPrefs }
       );
       const sourcesText = research.sources
         .slice(0, 6)
@@ -368,7 +492,9 @@ export async function executeMissionStep(input: {
       return {
         stepId: step.stepId,
         status: 'COMPLETED',
-        outputSummary: `${research.summary.slice(0, 1200)}${sourcesText ? `\n\nVerified Sources:\n${sourcesText}` : ''}`,
+        providerUsed: research.providerUsed,
+        modelUsed: research.modelUsed,
+        outputSummary: `${research.summary.slice(0, 1200)}${sourcesText ? `\n\nVerified Sources (${research.groundingMode || 'LIVE'}):\n${sourcesText}` : ''}`,
         artifacts: {
           memoryEntries: [
             {
@@ -428,7 +554,8 @@ export async function executeMissionStep(input: {
         `Find real, publicly verifiable prospects, communities, or businesses matching: "${step.targetQueryOrUrl}".
 Business Context:\n${input.businessContext}
 Identify whether each prospect is a WORKER (job seekers, freelancers, youth job groups, skilled task communities) or EMPLOYER (small businesses, shops, logistics/delivery teams, event organizers, hospitality venues needing temporary help). Include official URLs, city/region, and public contact pages or emails if publicly listed.`,
-        `You are the Lead Hunter Agent for Handshake Scout. Support two-sided marketplace growth (both Workers and Employers across all regions in the business profile). Only report real entities found in live search results. Never invent fake people, emails, or companies.`
+        `You are the Lead Hunter Agent for Handshake Scout. Support two-sided marketplace growth (both Workers and Employers across all regions in the business profile). Only report real entities found in live search results. Never invent fake people, emails, or companies.`,
+        { uid: input.uid, ...routingPrefs }
       );
 
       // Inspect up to 2 top public source URLs in Chromium for genuine public contact channels
@@ -478,12 +605,11 @@ ${grounded.sources.map((s) => `${s.title} (${s.uri})`).join('\n')}
 
 ${browserExcerpt ? `Browser Verification:\n${browserExcerpt}` : ''}`,
         systemInstruction: 'Extract verified prospects as strict JSON array. Omit unknown emails rather than guessing.',
-        preferredProvider: 'gemini',
-        preferredModel: 'gemini-4-hydrogen',
+        ...routingPrefs,
         responseSchema: leadSchema,
       });
 
-      const leads = JSON.parse(structured.text) as Array<{
+      const leads = extractJsonFromModelOutput<Array<{
         prospectType?: string;
         prospectName?: string;
         businessName: string;
@@ -496,7 +622,7 @@ ${browserExcerpt ? `Browser Verification:\n${browserExcerpt}` : ''}`,
         relevanceScore: number;
         contactChannel?: string;
         sourceUrl?: string;
-      }>;
+      }>>(structured.text);
 
       const validTypes = new Set(['WORKER', 'EMPLOYER', 'OTHER']);
       const normalizedLeads = leads.slice(0, 5).map((l) => {
@@ -524,6 +650,9 @@ ${browserExcerpt ? `Browser Verification:\n${browserExcerpt}` : ''}`,
       return {
         stepId: step.stepId,
         status: 'COMPLETED',
+        providerUsed: structured.providerUsed,
+        modelUsed: structured.modelUsed,
+        providerSwitches: structured.providerSwitches,
         outputSummary: `Identified ${normalizedLeads.length} verified prospect(s) (${workerCnt} Worker-side, ${employerCnt} Employer-side): ${normalizedLeads.map((l) => l.businessName).join(', ')}.`,
         artifacts: { leads: normalizedLeads },
       };
@@ -532,7 +661,8 @@ ${browserExcerpt ? `Browser Verification:\n${browserExcerpt}` : ''}`,
     case 'TOOL_DISCOVERY': {
       const grounded = await runGroundedResearch(
         `Search for free and open-source tools or APIs for: ${step.targetQueryOrUrl}. Prioritize self-hosted open-source software and genuine free tiers. Identify documentation URLs, pricing models, and required API keys.`,
-        'You are the Tool Discovery Agent. Evaluate real free/open-source tools objectively. Never claim a tool is free unless verified.'
+        'You are the Tool Discovery Agent. Evaluate real free/open-source tools objectively. Never claim a tool is free unless verified.',
+        { uid: input.uid, ...routingPrefs }
       );
 
       const toolSchema: Schema = {
@@ -553,12 +683,11 @@ ${browserExcerpt ? `Browser Verification:\n${browserExcerpt}` : ''}`,
 
       const structured = await generateWithRouting({
         prompt: `Structure up to 4 evaluated tools from this research. pricingModel MUST be one of OPEN_SOURCE, FREE_TIER, FREEMIUM, PAID.\n\nResearch:\n${grounded.summary}\n\nSources:\n${grounded.sources.map((s) => `${s.title}: ${s.uri}`).join('\n')}`,
-        preferredProvider: 'gemini',
-        preferredModel: 'gemini-4-hydrogen',
+        ...routingPrefs,
         responseSchema: toolSchema,
       });
 
-      const rawTools = JSON.parse(structured.text) as Array<Record<string, string>>;
+      const rawTools = extractJsonFromModelOutput<Array<Record<string, string>>>(structured.text);
       const allowedPricing = new Set(['OPEN_SOURCE', 'FREE_TIER', 'FREEMIUM', 'PAID']);
       const tools = rawTools.slice(0, 4).map((t) => ({
         name: String(t.name || 'Unnamed Tool').slice(0, 120),
@@ -576,6 +705,9 @@ ${browserExcerpt ? `Browser Verification:\n${browserExcerpt}` : ''}`,
       return {
         stepId: step.stepId,
         status: 'COMPLETED',
+        providerUsed: structured.providerUsed,
+        modelUsed: structured.modelUsed,
+        providerSwitches: structured.providerSwitches,
         outputSummary: `Evaluated ${tools.length} tool candidate(s): ${tools.map((t) => `${t.name} (${t.pricingModel})`).join(', ')}.`,
         artifacts: { discoveredTools: tools },
       };
@@ -600,8 +732,7 @@ ${browserExcerpt ? `Browser Verification:\n${browserExcerpt}` : ''}`,
       const res = await generateWithRouting({
         prompt: `Objective: ${input.objective}\nContent Request: ${step.targetQueryOrUrl}\nBusiness Context:\n${input.businessContext}\nPrior Context:\n${input.priorStepOutputs}\n\nGenerate 2-3 high-impact marketing assets tailored to the specified audience (workers, employers, or both). Always embed the exact active Website URL from the Business Context above — never invent or alter the URL. assetType MUST be one of: SOCIAL_POST, AD_COPY, VIDEO_SCRIPT, GRAPHIC_PROMPT, CAMPAIGN_CONCEPT, CALENDAR_ITEM.`,
         systemInstruction: `You are the Content Agent for Handshake Scout. Embody a friendly, intelligent, conversational, approachable, and persuasive-without-aggression voice. ${input.orgIdentity}`,
-        preferredProvider: input.preferredProvider || 'gemini',
-        preferredModel: input.preferredModel || 'gemini-4-hydrogen',
+        ...routingPrefs,
         responseSchema: contentSchema,
       });
 
@@ -613,7 +744,7 @@ ${browserExcerpt ? `Browser Verification:\n${browserExcerpt}` : ''}`,
         'CAMPAIGN_CONCEPT',
         'CALENDAR_ITEM',
       ]);
-      const items = (JSON.parse(res.text) as Array<Record<string, string>>).slice(0, 4).map((a) => ({
+      const items = extractJsonFromModelOutput<Array<Record<string, string>>>(res.text).slice(0, 4).map((a) => ({
         title: String(a.title || 'Untitled Asset').slice(0, 180),
         assetType: (allowedTypes.has(a.assetType) ? a.assetType : 'SOCIAL_POST') as
           | 'SOCIAL_POST'
@@ -630,6 +761,9 @@ ${browserExcerpt ? `Browser Verification:\n${browserExcerpt}` : ''}`,
       return {
         stepId: step.stepId,
         status: 'COMPLETED',
+        providerUsed: res.providerUsed,
+        modelUsed: res.modelUsed,
+        providerSwitches: res.providerSwitches,
         outputSummary: `Produced ${items.length} content asset(s) using ${res.providerUsed}/${res.modelUsed}: ${items.map((i) => i.title).join(', ')}.`,
         artifacts: { contentAssets: items },
       };
@@ -671,12 +805,11 @@ audienceSegment MUST be one of: WORKERS, EMPLOYERS, TWO_SIDED.
 Always include the exact active Website URL from the Business Context as the primary call-to-action.`,
         systemInstruction:
           'You are the Campaign Agent for Handshake Scout. Design practical, measurable zero-budget organic and direct growth campaigns balanced for two-sided marketplaces across specified regions.',
-        preferredProvider: input.preferredProvider || 'gemini',
-        preferredModel: input.preferredModel || 'gemini-4-hydrogen',
+        ...routingPrefs,
         responseSchema: campSchema,
       });
 
-      const camp = JSON.parse(res.text) as Record<string, string>;
+      const camp = extractJsonFromModelOutput<Record<string, string>>(res.text);
       const validSeg = new Set(['WORKERS', 'EMPLOYERS', 'TWO_SIDED']);
       const seg = validSeg.has(String(camp.audienceSegment).toUpperCase())
         ? (String(camp.audienceSegment).toUpperCase() as 'WORKERS' | 'EMPLOYERS' | 'TWO_SIDED')
@@ -684,6 +817,9 @@ Always include the exact active Website URL from the Business Context as the pri
       return {
         stepId: step.stepId,
         status: 'COMPLETED',
+        providerUsed: res.providerUsed,
+        modelUsed: res.modelUsed,
+        providerSwitches: res.providerSwitches,
         outputSummary: `Campaign blueprint created: "${camp.title}" [${seg}] targeting ${camp.targetAudience} (${camp.geographicMarket}).`,
         artifacts: {
           campaigns: [
@@ -727,13 +863,15 @@ Deliver a crisp strategic evaluation covering:
 3. Highest-leverage zero-budget acquisition channels & conversion bottleneck recommendations referencing the active Business Profile URL.`,
         systemInstruction:
           'You are the Growth Strategist Agent. Provide grounded, practical two-sided marketplace growth strategy without inventing fake stats.',
-        preferredProvider: input.preferredProvider || 'gemini',
-        preferredModel: input.preferredModel || 'gemini-4-hydrogen',
+        ...routingPrefs,
       });
 
       return {
         stepId: step.stepId,
         status: 'COMPLETED',
+        providerUsed: res.providerUsed,
+        modelUsed: res.modelUsed,
+        providerSwitches: res.providerSwitches,
         outputSummary: res.text.slice(0, 1500),
         artifacts: {
           memoryEntries: [
@@ -779,13 +917,12 @@ Voice & Transparency Rules (Handshake Digital Representative):
 - Friendly, intelligent, conversational, helpful, approachable, persuasive without aggression.
 - Transparently disclose that the message comes from Handshake Scout, an AI-powered digital representative promoting the business. Never pretend to be human.
 - Direct recipients to the exact active Website URL listed in Business Context above.`,
-        preferredProvider: input.preferredProvider || 'gemini',
-        preferredModel: input.preferredModel || 'gemini-4-hydrogen',
+        ...routingPrefs,
         responseSchema: draftSchema,
       });
 
       const allowedChannels = new Set(['EMAIL', 'SOCIAL', 'WEB_FORM', 'MANUAL']);
-      const drafts = (JSON.parse(res.text) as Array<Record<string, string>>).slice(0, 3).map((d) => ({
+      const drafts = extractJsonFromModelOutput<Array<Record<string, string>>>(res.text).slice(0, 3).map((d) => ({
         leadBusinessName: String(d.leadBusinessName || 'Prospective Partner').slice(0, 180),
         channel: (allowedChannels.has(d.channel) ? d.channel : 'EMAIL') as 'EMAIL' | 'SOCIAL' | 'WEB_FORM' | 'MANUAL',
         recipient: String(d.recipient || '').slice(0, 260),
@@ -796,6 +933,9 @@ Voice & Transparency Rules (Handshake Digital Representative):
       return {
         stepId: step.stepId,
         status: 'COMPLETED',
+        providerUsed: res.providerUsed,
+        modelUsed: res.modelUsed,
+        providerSwitches: res.providerSwitches,
         outputSummary: `Prepared ${drafts.length} personalized outreach draft(s) awaiting review/dispatch.`,
         artifacts: { outreachDrafts: drafts },
       };
@@ -818,19 +958,18 @@ Voice & Transparency Rules (Handshake Digital Representative):
       };
 
       const res = await generateWithRouting({
-        prompt: `Propose up to 3 legitimate public platforms where Handshake Scout should establish an authorized brand presence for: ${step.targetQueryOrUrl}.\nBusiness: ${input.businessContext}\nNever propose deceptive personal identities or bypassing platform verification.`,
-        preferredProvider: 'gemini',
-        preferredModel: 'gemini-4-hydrogen',
+        prompt: `Propose up to 3 legitimate public platforms where Handshake Scout should establish an authorized brand presence for: ${step.targetQueryOrUrl}.\nIdentity: ${input.orgIdentity}\nBusiness: ${input.businessContext}\nNever propose deceptive personal identities or bypassing platform verification.`,
+        ...routingPrefs,
         responseSchema: acctSchema,
       });
 
-      const raw = JSON.parse(res.text) as Array<{
+      const raw = extractJsonFromModelOutput<Array<{
         platform: string;
         platformUrl: string;
         handle: string;
         purpose: string;
         registrationChecklist: string[];
-      }>;
+      }>>(res.text);
 
       const proposedAccounts = raw.slice(0, 3).map((a) => ({
         platform: String(a.platform || 'Platform').slice(0, 100),
@@ -843,6 +982,9 @@ Voice & Transparency Rules (Handshake Digital Representative):
       return {
         stepId: step.stepId,
         status: 'COMPLETED',
+        providerUsed: res.providerUsed,
+        modelUsed: res.modelUsed,
+        providerSwitches: res.providerSwitches,
         outputSummary: `Prepared ${proposedAccounts.length} brand account proposal(s) for Account Registry review: ${proposedAccounts.map((a) => a.platform).join(', ')}.`,
         artifacts: { proposedAccounts },
       };
@@ -857,9 +999,9 @@ Voice & Transparency Rules (Handshake Digital Representative):
         .map((item) => {
           const tested = tests.find((t) => t.providerKey === item.providerKey);
           if (tested) {
-            return `${item.displayName}: ${tested.status} (${tested.latencyMs}ms, model: ${tested.testedModel})`;
+            return `${item.displayName}: ${tested.status} (${tested.latencyMs}ms, model: ${tested.testedModel}, circuit: ${tested.circuitState})`;
           }
-          return `${item.displayName}: MISSING_CREDENTIALS (needs ${item.missingEnvVars.join(', ')})`;
+          return `${item.displayName}: UNCONFIGURED (needs ${item.missingEnvVars.join(', ')})`;
         })
         .join('\n');
 
@@ -886,12 +1028,14 @@ Voice & Transparency Rules (Handshake Digital Representative):
       const lines = Object.entries(stats).map(([k, v]) => `- ${k}: ${v}`);
       const res = await generateWithRouting({
         prompt: `Analyze these actual observed pipeline metrics (do not invent any additional numbers):\n${lines.join('\n') || 'No records yet.'}\nProvide 3 concise, grounded next actions.`,
-        preferredProvider: input.preferredProvider || 'gemini',
-        preferredModel: input.preferredModel || 'gemini-4-hydrogen',
+        ...routingPrefs,
       });
       return {
         stepId: step.stepId,
         status: 'COMPLETED',
+        providerUsed: res.providerUsed,
+        modelUsed: res.modelUsed,
+        providerSwitches: res.providerSwitches,
         outputSummary: res.text,
         artifacts: {},
       };
@@ -926,6 +1070,7 @@ Voice & Transparency Rules (Handshake Digital Representative):
         category: 'ALL',
         customQuery: step.targetQueryOrUrl,
         openTopDocsInBrowser: true,
+        ...routingPrefs,
       });
       return {
         stepId: step.stepId,

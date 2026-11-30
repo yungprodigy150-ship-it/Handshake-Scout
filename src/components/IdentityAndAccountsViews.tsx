@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Building2, CheckCircle2, Globe, Plus, ShieldCheck, Sparkles, UserCheck } from 'lucide-react';
 import { apiFetch } from '../lib/firebase';
 import {
@@ -22,12 +22,32 @@ interface IdentityProps {
 
 export function InternetIdentityView({ uid, orgSettings, businesses, onNavigate }: IdentityProps) {
   const [orgName, setOrgName] = useState(orgSettings?.orgName || 'Handshake Scout');
+  const [officialEmail, setOfficialEmail] = useState(
+    orgSettings?.officialEmail || 'obsidianfang.dev@gmail.com'
+  );
+  const [websiteUrl, setWebsiteUrl] = useState(orgSettings?.websiteUrl || '');
+  const [socialAccountsText, setSocialAccountsText] = useState(
+    (orgSettings?.socialAccounts || []).join(', ')
+  );
+  const [contactInfo, setContactInfo] = useState(orgSettings?.contactInfo || '');
   const [missionStatement, setMissionStatement] = useState(orgSettings?.missionStatement || '');
   const [communicationStyle, setCommunicationStyle] = useState(orgSettings?.communicationStyle || '');
   const [transparencyDisclosure, setTransparencyDisclosure] = useState(
     orgSettings?.transparencyDisclosure || ''
   );
   const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    if (!orgSettings) return;
+    setOrgName(orgSettings.orgName || 'Handshake Scout');
+    setOfficialEmail(orgSettings.officialEmail || 'obsidianfang.dev@gmail.com');
+    setWebsiteUrl(orgSettings.websiteUrl || '');
+    setSocialAccountsText((orgSettings.socialAccounts || []).join(', '));
+    setContactInfo(orgSettings.contactInfo || '');
+    setMissionStatement(orgSettings.missionStatement || '');
+    setCommunicationStyle(orgSettings.communicationStyle || '');
+    setTransparencyDisclosure(orgSettings.transparencyDisclosure || '');
+  }, [orgSettings]);
 
   const [showAddBiz, setShowAddBiz] = useState(false);
   const [bizForm, setBizForm] = useState({
@@ -41,8 +61,16 @@ export function InternetIdentityView({ uid, orgSettings, businesses, onNavigate 
 
   const handleSaveIdentity = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedSocials = socialAccountsText
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     await updateOrgSettings(uid, {
       orgName,
+      officialEmail,
+      websiteUrl,
+      socialAccounts: parsedSocials,
+      contactInfo,
       missionStatement,
       communicationStyle,
       transparencyDisclosure,
@@ -83,7 +111,8 @@ export function InternetIdentityView({ uid, orgSettings, businesses, onNavigate 
         <div>
           <h2 className="text-2xl font-semibold text-white tracking-tight">Internet Identity</h2>
           <p className="text-sm text-slate-400 mt-1">
-            Persistent digital personality, ethical AI transparency rules, and multi-business product portfolio.
+            Central organization identity, official contact details, ethical AI transparency disclosure, and
+            multi-business portfolio propagated across all autonomous agents.
           </p>
         </div>
       </div>
@@ -99,6 +128,43 @@ export function InternetIdentityView({ uid, orgSettings, businesses, onNavigate 
               value={orgName}
               onChange={(e) => setOrgName(e.target.value)}
               className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-slate-800 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Official Email</label>
+            <input
+              type="email"
+              value={officialEmail}
+              onChange={(e) => setOfficialEmail(e.target.value)}
+              placeholder="obsidianfang.dev@gmail.com"
+              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-slate-800 text-sm font-mono text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Organization Website URL (Optional)</label>
+            <input
+              value={websiteUrl}
+              onChange={(e) => setWebsiteUrl(e.target.value)}
+              placeholder="https://..."
+              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-slate-800 text-sm font-mono text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Contact &amp; Verification Info</label>
+            <input
+              value={contactInfo}
+              onChange={(e) => setContactInfo(e.target.value)}
+              placeholder="Primary email: obsidianfang.dev@gmail.com"
+              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-slate-800 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Social Accounts (comma-separated)</label>
+            <input
+              value={socialAccountsText}
+              onChange={(e) => setSocialAccountsText(e.target.value)}
+              placeholder="@handshakescout, linkedin.com/company/handshake-scout"
+              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-slate-800 text-sm font-mono text-slate-100"
             />
           </div>
           <div>
@@ -313,10 +379,16 @@ export function AccountManagerView({
         method: 'POST',
         body: JSON.stringify({
           orgName: orgSettings?.orgName || 'Handshake Scout',
+          officialEmail: orgSettings?.officialEmail || 'obsidianfang.dev@gmail.com',
+          websiteUrl: orgSettings?.websiteUrl || '',
+          socialAccounts: orgSettings?.socialAccounts || [],
+          contactInfo: orgSettings?.contactInfo || '',
           transparencyDisclosure:
             orgSettings?.transparencyDisclosure ||
             'Operated by Handshake Scout, an autonomous AI digital growth representative.',
           businessContext: formatBusinessContext(primaryBusiness),
+          providerPriorities: orgSettings?.providerPriorities,
+          allowAutoFailover: orgSettings?.allowAutoFailover ?? true,
         }),
       });
 

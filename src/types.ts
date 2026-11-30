@@ -48,9 +48,127 @@ export type ProviderKey =
   | 'gemini'
   | 'groq'
   | 'openrouter'
+  | 'cerebras'
+  | 'nvidia'
+  | 'cloudflare'
+  | 'cohere'
   | 'huggingface'
   | 'ollama'
   | 'openai_compatible';
+
+export type AgentProviderPreference = ProviderKey | 'auto';
+
+export type TaskCategory =
+  | 'EXECUTIVE_PLANNING'
+  | 'RESEARCH_GROUNDED'
+  | 'BROWSER_EXTRACTION'
+  | 'LEAD_DISCOVERY'
+  | 'OUTREACH_WRITING'
+  | 'CONTENT_WRITING'
+  | 'CAMPAIGN_STRATEGY'
+  | 'CODE_TECH_SYSTEMS'
+  | 'ANALYTICS_REASONING';
+
+export type SupportingModelStatus =
+  | 'VERIFIED_FREE'
+  | 'AVAILABLE_UNVERIFIED'
+  | 'RATE_LIMITED'
+  | 'DEPRECATED'
+  | 'PAYG_BLOCKED';
+
+export interface SupportingModelEntry {
+  id: string;
+  providerKey: ProviderKey;
+  modelId: string;
+  displayName: string;
+  status: SupportingModelStatus;
+  capabilities: TaskCategory[];
+  contextWindow: number | null;
+  costTier: 'FREE_TIER' | 'LOCAL_FREE' | 'PAYG' | 'UNVERIFIED';
+  supportsJsonSchema: boolean;
+  reliabilityScore: number;
+  avgLatencyMs: number;
+  calls: number;
+  failures: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens: number;
+  lastUsedAt: string | null;
+  lastVerifiedAt: string | null;
+  deprecatedAt: string | null;
+  replacementModelId: string | null;
+  notes: string;
+}
+
+export interface ProviderDiscoveryEvent {
+  id: string;
+  timestamp: string;
+  source: string;
+  providerKey?: ProviderKey;
+  newModels: string[];
+  deprecatedModels: string[];
+  replacements: Array<{ oldModel: string; replacementModel: string }>;
+  summary: string;
+}
+
+export type ProviderStatus =
+  | 'UNCONFIGURED'
+  | 'CONFIGURED'
+  | 'UNTESTED'
+  | 'HEALTHY'
+  | 'DEGRADED'
+  | 'RATE_LIMITED'
+  | 'QUOTA_EXHAUSTED'
+  | 'AUTH_FAILED'
+  | 'UNAVAILABLE'
+  | 'OPERATIONAL'
+  | 'MISSING_CREDENTIALS'
+  | 'UNREACHABLE';
+
+export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+
+export type BrowserRuntimeStatus =
+  | 'READY'
+  | 'RUNNING'
+  | 'CONNECTED_REMOTE'
+  | 'UNAVAILABLE'
+  | 'ERROR';
+
+export interface ProviderSwitchEvent {
+  fromProvider: ProviderKey;
+  toProvider: ProviderKey | 'NONE';
+  reason: string;
+  status: ProviderStatus;
+  timestamp: string;
+}
+
+export interface JobExecutionCheckpoint {
+  timestamp: string;
+  event:
+    | 'ENQUEUED'
+    | 'CLAIMED'
+    | 'STEP_STARTED'
+    | 'STEP_COMPLETED'
+    | 'STEP_FAILED'
+    | 'RETRY_SCHEDULED'
+    | 'PROVIDER_SWITCH'
+    | 'WAITING_APPROVAL'
+    | 'APPROVED_RESUMED'
+    | 'CANCELLED'
+    | 'RECOVERED'
+    | 'COMPLETED';
+  detail: string;
+  stepId?: string;
+  provider?: string;
+}
+
+export interface AdminDoc {
+  id: string;
+  uid: string;
+  email: string;
+  grantedBy: string;
+  createdAt?: Timestamp;
+}
 
 export interface MissionTaskStep {
   stepId: string;
@@ -63,6 +181,17 @@ export interface MissionTaskStep {
   dependsOnStepIds?: string[];
   status: 'PENDING' | 'RUNNING' | 'WAITING_FOR_APPROVAL' | 'COMPLETED' | 'FAILED';
   outputSummary?: string;
+  selectedProvider?: ProviderKey;
+  selectedModel?: string;
+  providerFailures?: Array<{
+    providerKey: ProviderKey | 'unknown';
+    model: string;
+    status: string;
+    error: string;
+    timestamp: string;
+  }>;
+  recoveryAttempts?: number;
+  retryHistory?: string[];
 }
 
 export interface MissionDoc {
@@ -78,6 +207,8 @@ export interface MissionDoc {
   approvalReason?: string;
   resultSummary?: string;
   errorMessage?: string;
+  executionHistory?: string[];
+  providerSwitches?: string[];
   estimatedCostUsd: number;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -222,7 +353,14 @@ export interface AIProviderDoc {
   endpointUrl?: string;
   selectedModel?: string;
   costTier: 'FREE_TIER' | 'LOCAL_FREE' | 'PAYG' | 'UNVERIFIED';
-  status: 'OPERATIONAL' | 'MISSING_CREDENTIALS' | 'UNREACHABLE' | 'UNTESTED';
+  status: ProviderStatus;
+  availableModels?: string[];
+  assignedAgents?: string[];
+  lastTestedAt?: string;
+  rateLimitInfo?: string;
+  usageInfo?: string;
+  circuitState?: CircuitState;
+  priority?: number;
   lastError?: string;
   lastLatencyMs?: number;
   createdAt?: Timestamp;
@@ -238,6 +376,11 @@ export interface AgentConfigDoc {
   preferredProvider: string;
   preferredModel: string;
   fallbackProvider?: string;
+  capabilities?: string[];
+  tools?: string[];
+  lastStatus?: string;
+  lastRunAt?: string;
+  lastError?: string;
   enabled: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -277,9 +420,15 @@ export interface OrgSettingsDoc {
   id: string;
   ownerId: string;
   orgName: string;
+  officialEmail?: string;
+  websiteUrl?: string;
+  socialAccounts?: string[];
+  contactInfo?: string;
   missionStatement?: string;
   communicationStyle?: string;
   transparencyDisclosure?: string;
+  providerPriorities?: ProviderKey[];
+  allowAutoFailover?: boolean;
   monthlyBudgetUsd: number;
   requireApprovalAccountCreation: boolean;
   requireApprovalOutreach: boolean;
@@ -338,7 +487,25 @@ export interface ProviderInventoryItem {
   defaultEndpoint: string;
   costTier: 'FREE_TIER' | 'LOCAL_FREE' | 'PAYG' | 'UNVERIFIED';
   recommendedFreeModels: string[];
+  status?: ProviderStatus;
+  circuitState?: CircuitState;
+  rateLimitInfo?: string | null;
+  usageInfo?: string | null;
   notes: string;
+}
+
+export interface AIDiscoveryCandidate {
+  id: string;
+  name: string;
+  providerKey: ProviderKey | 'external_openai_compatible';
+  pricingClassification: 'FREE' | 'FREE_TIER_LIMITED' | 'TRIAL' | 'PAID' | 'SELF_HOSTED';
+  endpointUrl: string;
+  envVarsNeeded: string[];
+  alreadyConfigured: boolean;
+  freeModels: string[];
+  limitsSummary: string;
+  compatibleAgents: string[];
+  signupChecklist: string[];
 }
 
 export interface ChannelInventoryItem {
@@ -406,7 +573,10 @@ export interface ProviderUsageStat {
   fallbackCount: number;
   avgLatencyMs: number;
   lastLatencyMs: number | null;
-  lastStatus: 'OPERATIONAL' | 'MISSING_CREDENTIALS' | 'UNREACHABLE' | 'UNTESTED';
+  lastStatus: ProviderStatus;
+  circuitState?: CircuitState;
+  rateLimitInfo?: string | null;
+  usageInfo?: string | null;
   lastUsedAt: string | null;
   lastError: string | null;
 }
@@ -419,6 +589,9 @@ export interface InfrastructureSnapshot {
     binaryExists: boolean;
     executablePath: string;
     browserConnected: boolean;
+    browserStatus?: BrowserRuntimeStatus;
+    currentOperation?: string;
+    lastError?: string | null;
     activeContexts: number;
     activeTabs: number;
     executionMode?: 'LOCAL_CHROMIUM' | 'REMOTE_WS';
@@ -437,6 +610,10 @@ export interface InfrastructureSnapshot {
     missingMandatoryCount: number;
     missingOptionalCount: number;
     configuredAiProviders: number;
+    supportingModelsCount?: number;
+    verifiedFreeModelsCount?: number;
+    deprecatedModelsCount?: number;
+    lastDiscoveryAt?: string | null;
   };
 }
 
@@ -541,6 +718,14 @@ export interface BackgroundMissionJob {
   errorMessage: string;
   retriesByStep: Record<string, number>;
   pendingArtifactBatches: BackgroundJobArtifactBatch[];
+  providerPriorities?: ProviderKey[];
+  allowAutoFailover?: boolean;
+  monthlyBudgetUsd?: number;
+  checkpointVersion?: number;
+  executionHistory?: JobExecutionCheckpoint[];
+  providerSwitches?: ProviderSwitchEvent[];
+  workerLockId?: string | null;
+  lockExpiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }

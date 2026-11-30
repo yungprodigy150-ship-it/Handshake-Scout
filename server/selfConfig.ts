@@ -1,13 +1,17 @@
 import { Type, type Schema } from '@google/genai';
 import {
+  extractJsonFromModelOutput,
   generateWithRouting,
+  getProviderRegistrySnapshot,
   getProviderUsageStats,
   inspectAllEnvConfigs,
   inspectProviderInventory,
   runGroundedResearch,
   testChannelConnectivity,
   testProviderConnection,
+  type AgentProviderPreference,
   type EnvVarAuditItem,
+  type ProviderKey,
   type ProviderUsageStat,
 } from './aiProviders.ts';
 import {
@@ -64,6 +68,10 @@ export interface InfrastructureSnapshot {
     missingMandatoryCount: number;
     missingOptionalCount: number;
     configuredAiProviders: number;
+    supportingModelsCount: number;
+    verifiedFreeModelsCount: number;
+    deprecatedModelsCount: number;
+    lastDiscoveryAt: string | null;
   };
 }
 
@@ -71,6 +79,7 @@ export function getLiveInfrastructureSnapshot(): InfrastructureSnapshot {
   const envAudit = inspectAllEnvConfigs();
   const providerUsage = getProviderUsageStats();
   const browserHealth = checkBrowserEngineHealth();
+  const registry = getProviderRegistrySnapshot();
   const appUrlItem = envAudit.find((e) => e.envVar === 'APP_URL');
   let appUrlHost = 'Not configured';
   if (appUrlItem?.configured && appUrlItem.validFormat && process.env.APP_URL) {
@@ -105,6 +114,10 @@ export function getLiveInfrastructureSnapshot(): InfrastructureSnapshot {
       missingMandatoryCount: envAudit.filter((e) => e.mandatory && (!e.configured || !e.validFormat)).length,
       missingOptionalCount: envAudit.filter((e) => !e.mandatory && !e.configured).length,
       configuredAiProviders,
+      supportingModelsCount: registry.models.length,
+      verifiedFreeModelsCount: registry.models.filter((m) => m.status === 'VERIFIED_FREE').length,
+      deprecatedModelsCount: registry.models.filter((m) => m.status === 'DEPRECATED').length,
+      lastDiscoveryAt: registry.lastDiscoveryAt,
     },
   };
 }
@@ -130,14 +143,14 @@ export async function runSelfConfigurationAudit(): Promise<{
           integrationKey: p.providerKey,
           name: p.displayName,
           category: 'AI_PROVIDER' as const,
-          mandatory: p.providerKey === 'gemini',
+          mandatory: false,
           configured: true,
           validFormat: false,
           connectivityStatus: 'INVALID_CONFIG' as const,
           freeTierLimit: pVars[0]?.freeTierLimit || 'Free tier / local',
           missingVars,
           recommendedAlternative:
-            pVars[0]?.recommendedAlternative || 'Gemini free tier, Groq free tier, or Ollama',
+            pVars[0]?.recommendedAlternative || 'Groq free tier, OpenRouter :free, Cerebras, Cloudflare, or Ollama',
           errorDetail: invalidVars.map((v) => `${v.envVar}: ${v.formatIssue}`).join(' '),
         };
       }
@@ -147,40 +160,41 @@ export async function runSelfConfigurationAudit(): Promise<{
           integrationKey: p.providerKey,
           name: p.displayName,
           category: 'AI_PROVIDER' as const,
-          mandatory: p.providerKey === 'gemini',
+          mandatory: false,
           configured: false,
           validFormat: false,
           connectivityStatus: 'MISSING_CREDENTIALS' as const,
           freeTierLimit: pVars[0]?.freeTierLimit || 'Free tier available',
           missingVars,
           recommendedAlternative:
-            pVars[0]?.recommendedAlternative || 'Google Gemini API or OpenRouter :free models',
+            pVars[0]?.recommendedAlternative || 'Groq free tier, OpenRouter :free, or Cerebras free tier',
           errorDetail: `Missing environment variable(s): ${missingVars.join(', ')}`,
         };
       }
 
       const testRes = await testProviderConnection(p.providerKey);
+      const mappedStatus =
+        testRes.status === 'HEALTHY'
+          ? ('OPERATIONAL' as const)
+          : testRes.status === 'UNCONFIGURED'
+          ? ('MISSING_CREDENTIALS' as const)
+          : ('UNREACHABLE' as const);
       return {
         integrationKey: p.providerKey,
         name: p.displayName,
         category: 'AI_PROVIDER' as const,
-        mandatory: p.providerKey === 'gemini',
+        mandatory: false,
         configured: true,
         validFormat: true,
-        connectivityStatus:
-          testRes.status === 'OPERATIONAL'
-            ? ('OPERATIONAL' as const)
-            : testRes.status === 'MISSING_CREDENTIALS'
-            ? ('MISSING_CREDENTIALS' as const)
-            : ('UNREACHABLE' as const),
+        connectivityStatus: mappedStatus,
         freeTierLimit: pVars[0]?.freeTierLimit || 'Free tier',
         missingVars: [],
         recommendedAlternative:
-          pVars[0]?.recommendedAlternative || 'Fallback to Gemini or Groq free tier',
+          pVars[0]?.recommendedAlternative || 'Fail over to Groq, OpenRouter :free, or Cerebras',
         errorDetail:
-          testRes.status === 'OPERATIONAL'
-            ? `Verified ${testRes.testedModel} (${testRes.latencyMs}ms; ${testRes.availableModels.length} model(s) listed).`
-            : testRes.error || 'Connectivity test failed.',
+          testRes.status === 'HEALTHY'
+            ? `[${testRes.status}] Verified ${testRes.testedModel} (${testRes.latencyMs}ms; ${testRes.availableModels.length} model(s) listed).`
+            : `[${testRes.status}] ${testRes.error || 'Connectivity test failed.'}`,
       };
     })
   );
@@ -282,9 +296,13 @@ export async function runSelfConfigurationAudit(): Promise<{
   );
 
   const recommendations: string[] = [];
-  if (operationalAi.length < 2) {
+  if (operationalAi.length === 0) {
     recommendations.push(
-      'Configure a second free AI provider (GROQ_API_KEY or OPENROUTER_API_KEY using :free models) for automatic rate-limit fallback.'
+      'No AI provider has passed live verification yet. Configure at least two zero-budget providers in Settings > Secrets (GROQ_API_KEY, OPENROUTER_API_KEY, CEREBRAS_API_KEY, GEMINI_API_KEY, CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, NVIDIA_API_KEY, or COHERE_API_KEY).'
+    );
+  } else if (operationalAi.length < 2) {
+    recommendations.push(
+      'Configure at least one additional free-tier AI provider (GROQ_API_KEY, OPENROUTER_API_KEY, CEREBRAS_API_KEY, or CLOUDFLARE_API_TOKEN) for automatic rate-limit failover.'
     );
   }
   if (smtpRes.status !== 'OPERATIONAL' && hookRes.status !== 'OPERATIONAL') {
@@ -304,11 +322,13 @@ export async function runSelfConfigurationAudit(): Promise<{
   }
 
   const requiresHumanIntervention =
-    failedMandatory.length > 0 || missingOptionalIntegrations.length > 0;
+    failedMandatory.length > 0 || operationalAi.length === 0 || missingOptionalIntegrations.length > 0;
 
   const incompleteSummary =
     failedMandatory.length > 0
       ? `Mandatory components incomplete: ${failedMandatory.map((f) => f.name).join(', ')}.`
+      : operationalAi.length === 0
+      ? `Zero operational AI providers verified yet; add free-tier AI keys in Settings > Secrets and avoid PAYG-only services.`
       : missingOptionalIntegrations.length > 0
       ? `Core systems operational; optional integrations awaiting credentials: ${missingOptionalIntegrations
           .map((m) => m.name)
@@ -400,6 +420,12 @@ export async function researchFreeInfrastructure(input: {
   category: InfraResearchCategory;
   customQuery?: string;
   openTopDocsInBrowser?: boolean;
+  preferredProvider?: AgentProviderPreference;
+  preferredModel?: string;
+  fallbackProvider?: ProviderKey;
+  providerPriorities?: ProviderKey[];
+  allowAutoFailover?: boolean;
+  monthlyBudgetUsd?: number;
 }): Promise<{
   summary: string;
   sources: Array<{ title: string; uri: string }>;
@@ -413,7 +439,16 @@ export async function researchFreeInfrastructure(input: {
 
   const grounded = await runGroundedResearch(
     query,
-    'You are the Infrastructure Research Agent for Handshake Scout. Strictly prioritize zero-cost, open-source, and genuine free-tier services. Cite official documentation URLs from live search results and explicitly list limitations and verification requirements.'
+    'You are the Infrastructure Research Agent for Handshake Scout. Strictly prioritize zero-cost, open-source, and genuine free-tier services. Cite official documentation URLs from live search results and explicitly list limitations and verification requirements.',
+    {
+      uid: input.uid,
+      preferredProvider: input.preferredProvider || 'auto',
+      fallbackProvider: input.fallbackProvider,
+      providerPriorities: input.providerPriorities,
+      taskCategory: 'RESEARCH_GROUNDED',
+      allowAutoFailover: input.allowAutoFailover,
+      monthlyBudgetUsd: input.monthlyBudgetUsd,
+    }
   );
 
   let browserInspections: BrowserDocInspectionResult[] = [];
@@ -448,12 +483,17 @@ ${grounded.sources.map((s) => `- ${s.title}: ${s.uri}`).join('\n')}
 ${browserContext ? `Live Browser Doc Inspection:\n${browserContext}` : ''}`,
     systemInstruction:
       'Return strict JSON array of verified free/open-source infrastructure tools with accurate quotas, credential env vars, and registration constraints.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: input.preferredProvider || grounded.providerUsed || 'auto',
+    preferredModel: input.preferredModel || 'auto',
+    fallbackProvider: input.fallbackProvider,
+    providerPriorities: input.providerPriorities,
+    taskCategory: 'RESEARCH_GROUNDED',
+    allowAutoFailover: input.allowAutoFailover,
+    monthlyBudgetUsd: input.monthlyBudgetUsd ?? 0,
     responseSchema: INFRA_TOOL_SCHEMA,
   });
 
-  const raw = JSON.parse(structured.text) as Array<Record<string, string>>;
+  const raw = extractJsonFromModelOutput<Array<Record<string, string>>>(structured.text);
   const allowedPricing = new Set(['OPEN_SOURCE', 'FREE_TIER', 'FREEMIUM', 'PAID']);
 
   const candidates: ResearchedInfraCandidate[] = raw.slice(0, 5).map((t) => ({
@@ -485,8 +525,8 @@ ${browserContext ? `Live Browser Doc Inspection:\n${browserContext}` : ''}`,
       whyNeeded:
         'Discover zero-cost APIs, hosting, AI providers, and communication tools to expand Handshake Scout capabilities without budget.',
       toolUsed: input.openTopDocsInBrowser
-        ? 'Gemini Search Grounding + Playwright Chromium Doc Reader'
-        : 'Gemini Search Grounding',
+        ? `Routed Grounded Search (${grounded.providerUsed || 'auto'}) + Playwright Chromium Doc Reader`
+        : `Routed Grounded Search (${grounded.providerUsed || 'auto'})`,
       succeeded: candidates.length > 0,
       incompleteSummary: blockedByCaptcha
         ? 'One or more documentation pages presented an automated access wall or CAPTCHA; Handshake Scout paused browser inspection safely.'
@@ -536,37 +576,60 @@ export interface PreparedIdentityAccount {
 
 export async function prepareDigitalIdentitySuite(input: {
   orgName: string;
+  officialEmail?: string;
+  websiteUrl?: string;
+  socialAccounts?: string[];
+  contactInfo?: string;
   transparencyDisclosure: string;
   businessContext: string;
+  preferredProvider?: AgentProviderPreference;
+  preferredModel?: string;
+  fallbackProvider?: ProviderKey;
+  providerPriorities?: ProviderKey[];
+  allowAutoFailover?: boolean;
+  monthlyBudgetUsd?: number;
 }): Promise<{
   accounts: PreparedIdentityAccount[];
   report: SelfConfigActivityReport;
 }> {
+  const emailLine = input.officialEmail?.trim() || 'obsidianfang.dev@gmail.com';
+  const websiteLine = input.websiteUrl?.trim() || 'See Business Profile Website URL';
+  const existingSocials = input.socialAccounts?.length ? input.socialAccounts.join(', ') : 'None configured yet';
+
   const res = await generateWithRouting({
     prompt: `Prepare a transparent, compliant Digital Identity Establishment suite for ${input.orgName}.
+Official Organization Email: ${emailLine}
+Organization Website URL: ${websiteLine}
+Existing Social Accounts: ${existingSocials}
+${input.contactInfo ? `Public Contact Info: ${input.contactInfo}` : ''}
 Disclosure: ${input.transparencyDisclosure}
 Primary Promoted Target: ${input.businessContext}
 
 Prepare exactly 6 account blueprints for the Account Registry:
-1. Dedicated Google Account (accounts.google.com/signup)
-2. Professional Email Identity (Brevo Free SMTP / Zoho Mail Free or dedicated org email)
+1. Dedicated Google Account (accounts.google.com/signup — anchor around official email ${emailLine})
+2. Professional Email Identity (Brevo Free SMTP / Zoho Mail Free using ${emailLine})
 3. Facebook Business Presence (facebook.com/pages/creation)
 4. Instagram Business Presence (instagram.com/accounts/emailsignup)
 5. TikTok Business Presence (tiktok.com/business)
 6. Approved Integrations Developer Account (console.groq.com / openrouter.ai for free-tier APIs)
 
 Rules:
-- Every bio & purpose MUST transparently disclose that this is an AI-operated digital representative (${input.orgName}).
+- Every bio & purpose MUST transparently disclose that this is an AI-operated digital representative (${input.orgName}) and reference ${emailLine} where appropriate.
 - Never fabricate completed accounts or bypass CAPTCHAs/SMS verification.
 - Explicitly list in humanActionRequired where operator participation (SMS verification, CAPTCHA, PII, legal consent) is mandatory.`,
     systemInstruction:
       'Return strict JSON array of 6 transparent brand account registration workflows.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: input.preferredProvider || 'auto',
+    preferredModel: input.preferredModel || 'auto',
+    fallbackProvider: input.fallbackProvider,
+    providerPriorities: input.providerPriorities,
+    taskCategory: 'EXECUTIVE_PLANNING',
+    allowAutoFailover: input.allowAutoFailover,
+    monthlyBudgetUsd: input.monthlyBudgetUsd ?? 0,
     responseSchema: IDENTITY_SUITE_SCHEMA,
   });
 
-  const raw = JSON.parse(res.text) as Array<{
+  const raw = extractJsonFromModelOutput<Array<{
     platform: string;
     platformUrl: string;
     handle: string;
@@ -574,7 +637,7 @@ Rules:
     brandBio: string;
     registrationChecklist: string[];
     humanActionRequired: string;
-  }>;
+  }>>(res.text);
 
   const accounts: PreparedIdentityAccount[] = raw.slice(0, 6).map((a) => ({
     platform: String(a.platform || 'Platform').slice(0, 120),
@@ -620,6 +683,11 @@ export async function runSelfImprovementAudit(context: {
   activeAccountsCount: number;
   leadsCount: number;
   missionsCount: number;
+  preferredProvider?: AgentProviderPreference;
+  preferredModel?: string;
+  fallbackProvider?: ProviderKey;
+  providerPriorities?: ProviderKey[];
+  allowAutoFailover?: boolean;
 }): Promise<{
   analysis: string;
   recommendations: string[];
@@ -637,8 +705,9 @@ Observed System Telemetry (real counts only — do not invent numbers):
 - Configured Env Vars: ${snapshot.summaryCounts.configuredEnvVars}/${snapshot.summaryCounts.totalEnvVars}
 - Missing Optional Env Vars: ${missingEnv.join(', ') || 'None'}
 - Operational AI Providers Verified: ${context.operationalProvidersCount}/${context.providersCount}
-- Observed Provider Failures: ${failingProviders.map((f) => `${f.providerKey} (${f.failures} fail / ${f.calls} calls)`).join(', ') || 'None'}
-- Playwright Chromium Binary: ${snapshot.browserHealth.binaryExists ? 'Ready' : 'Missing'}
+- Supporting Models Tracked: ${snapshot.summaryCounts.supportingModelsCount} (${snapshot.summaryCounts.verifiedFreeModelsCount} verified free)
+- Observed Provider Failures: ${failingProviders.map((f) => `${f.providerKey} (${f.failures} fail / ${f.calls} calls, status=${f.lastStatus})`).join(', ') || 'None'}
+- Playwright Chromium Binary: ${snapshot.browserHealth.binaryExists ? `Ready (${snapshot.browserHealth.browserStatus})` : 'Unavailable'}
 - Registered Tools: ${context.registeredToolsCount}
 - Active Brand Accounts: ${context.activeAccountsCount}
 - Leads Discovered: ${context.leadsCount}
@@ -650,8 +719,13 @@ Identify:
 3. Top 5 concrete prioritized recommendations.`,
     systemInstruction:
       'You are the Self-Improvement Architect of Handshake Scout. Be concrete, realistic, and strictly zero-budget.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: context.preferredProvider || 'auto',
+    preferredModel: context.preferredModel || 'auto',
+    fallbackProvider: context.fallbackProvider,
+    providerPriorities: context.providerPriorities,
+    taskCategory: 'ANALYTICS_REASONING',
+    allowAutoFailover: context.allowAutoFailover,
+    monthlyBudgetUsd: context.monthlyBudgetUsd,
   });
 
   const recLines = res.text

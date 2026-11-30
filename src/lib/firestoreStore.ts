@@ -13,7 +13,9 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import type {
+  AdminDoc,
   AgentConfigDoc,
+  AgentProviderPreference,
   AgentRoleKey,
   AIProviderDoc,
   BrandAccountDoc,
@@ -31,9 +33,15 @@ import type {
   MissionTaskStep,
   OrgSettingsDoc,
   OutreachMessageDoc,
+  ProviderDiscoveryEvent,
   ProviderKey,
   SelfConfigReportDoc,
+  SupportingModelEntry,
 } from '../types';
+
+export function isProviderHealthy(status?: string): boolean {
+  return status === 'HEALTHY' || status === 'OPERATIONAL';
+}
 
 function makeDocId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -61,89 +69,138 @@ export function normalizeDedupeKey(businessName: string, website?: string): stri
     .slice(0, 250) || `lead-${Date.now()}`;
 }
 
+export const DEFAULT_PROVIDER_PRIORITIES: ProviderKey[] = [
+  'groq',
+  'openrouter',
+  'cerebras',
+  'gemini',
+  'cloudflare',
+  'nvidia',
+  'cohere',
+  'ollama',
+  'huggingface',
+  'openai_compatible',
+];
+
 export const DEFAULT_AGENTS: Array<{
   roleKey: AgentRoleKey;
   name: string;
   mandate: string;
-  preferredProvider: ProviderKey;
+  preferredProvider: AgentProviderPreference;
   preferredModel: string;
+  fallbackProvider: AgentProviderPreference;
+  capabilities: string[];
+  tools: string[];
 }> = [
   {
     roleKey: 'EXECUTIVE',
     name: 'Executive Agent',
     mandate: 'Coordinates the organization, decomposes objectives, assigns agents, and enforces approval & budget gates.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'openrouter',
+    capabilities: ['Objective Decomposition', 'Dependency Scheduling', 'Budget & Approval Governance', 'Multi-Agent Coordination'],
+    tools: ['Mission Planner', 'Background Runner', 'Approval Gate'],
   },
   {
     roleKey: 'RESEARCH',
     name: 'Research Agent',
     mandate: 'Investigates markets, competitors, communities, and growth opportunities using live grounded search.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'openrouter',
+    capabilities: ['Live Web Search Grounding', 'Chromium Search Fallback', 'Market & Competitor Intelligence', 'Source Confidence Scoring'],
+    tools: ['Google Search Grounding', 'DuckDuckGo Chromium Fallback', 'Memory Store'],
   },
   {
     roleKey: 'BROWSER',
     name: 'Browser Agent',
     mandate: 'Operates isolated Chromium sessions via Playwright to inspect pages, extract public data, and verify profiles.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'cerebras',
+    capabilities: ['Headless Chromium Control', 'DOM & Contact Extraction', 'Screenshot Capture', 'CAPTCHA/Wall Safe Pause'],
+    tools: ['Playwright Chromium', 'SSRF URL Guard', 'Tab Session Manager'],
   },
   {
     roleKey: 'LEAD_HUNTER',
     name: 'Lead Hunter',
     mandate: 'Discovers, deduplicates, and qualifies businesses or communities that benefit from the promoted product.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'groq',
+    capabilities: ['Worker & Employer Prospect Discovery', 'Domain Deduplication', 'Contact Verification', 'Relevance Scoring'],
+    tools: ['Web Research', 'Playwright Verifier', 'Lead Dedupe Engine'],
   },
   {
     roleKey: 'OUTREACH',
     name: 'Outreach Agent',
     mandate: 'Drafts natural, transparent, personalized introductions and tracks responses and opt-outs.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'openrouter',
+    capabilities: ['Personalized Intro Drafting', 'Transparent AI Disclosure', 'SMTP & Webhook Dispatch', 'Conversation Tracking'],
+    tools: ['SMTP Transport', 'Outreach Webhook', 'Mailto Handoff'],
   },
   {
     roleKey: 'CONTENT',
     name: 'Content Agent',
     mandate: 'Produces ad copy, social media posts, video scripts, visual concepts, and promotional calendars.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'groq',
+    capabilities: ['Social & Ad Copywriting', 'Video Scripts', 'Graphic Concepting', 'Dynamic Business URL Embedding'],
+    tools: ['Routed AI Generation', 'Content Asset Store'],
   },
   {
     roleKey: 'CAMPAIGN',
     name: 'Campaign Agent',
     mandate: 'Architects multi-step zero-budget campaigns balanced for two-sided marketplaces and coordinates authorized channels.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'openrouter',
+    capabilities: ['Two-Sided Marketplace Campaigns', 'Nationwide Regional Targeting', 'Organic Zero-Budget Strategy'],
+    tools: ['Campaign Planner', 'Business Profile Reader'],
   },
   {
     roleKey: 'GROWTH_STRATEGIST',
     name: 'Growth Strategist',
     mandate: 'Evaluates two-sided marketplace balance (workers vs. employers), underserved Ghana & expansion regions, and conversion bottlenecks.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'groq',
+    capabilities: ['Worker vs Employer Balance Analysis', 'Regional Expansion Strategy', 'Conversion Bottleneck Audits'],
+    tools: ['Analytics Context', 'Routed Strategy Synthesis'],
   },
   {
     roleKey: 'AI_SYSTEMS',
     name: 'AI Systems Agent',
     mandate: 'Monitors model providers, tests live endpoints, manages fallback routing, and enforces zero-budget limits.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-3.1-flash-lite',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'cerebras',
+    capabilities: ['Multi-Provider Health Probing', 'Circuit Breaker Monitoring', 'Failover Routing', 'Zero-Budget Guardrails'],
+    tools: ['Provider Probes', 'Env Config Inspector', 'Self-Config Engine'],
   },
   {
     roleKey: 'TOOL_DISCOVERY',
     name: 'Tool Discovery Agent',
     mandate: 'Identifies capability gaps, evaluates free and open-source software, and prepares safe integrations.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-4-hydrogen',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'openrouter',
+    capabilities: ['Open-Source Tool Research', 'Free-Tier Evaluation', 'Pricing & Limit Verification'],
+    tools: ['Web Research', 'Browser Doc Reader', 'Tool Registry'],
   },
   {
     roleKey: 'ANALYTICS',
     name: 'Analytics Agent',
     mandate: 'Measures verified pipeline throughput, worker/employer reach, outreach replies, and campaign effectiveness.',
-    preferredProvider: 'gemini',
-    preferredModel: 'gemini-3.1-flash-lite',
+    preferredProvider: 'auto',
+    preferredModel: 'auto',
+    fallbackProvider: 'groq',
+    capabilities: ['Verified Pipeline Metrics', 'Outreach Reply Tracking', 'Grounded Next-Action Audits'],
+    tools: ['Firestore Telemetry', 'Routed Analysis'],
   },
 ];
 
@@ -179,11 +236,17 @@ export async function bootstrapOrganization(uid: string): Promise<void> {
       await setDoc(settingsRef, {
         ownerId: uid,
         orgName: 'Handshake Scout',
+        officialEmail: 'obsidianfang.dev@gmail.com',
+        websiteUrl: '',
+        socialAccounts: [],
+        contactInfo: 'Primary email: obsidianfang.dev@gmail.com',
         missionStatement:
           'Independently research opportunities, build authentic digital presence, acquire both workers and employers, and grow Handshake and partner businesses using zero-budget and open-source operations.',
         communicationStyle: HANDSHAKE_DIGITAL_REPRESENTATIVE_STYLE,
         transparencyDisclosure:
           'Sent by Handshake Scout, an autonomous AI digital representative operating on behalf of our promoted business.',
+        providerPriorities: DEFAULT_PROVIDER_PRIORITIES,
+        allowAutoFailover: true,
         monthlyBudgetUsd: 0,
         requireApprovalAccountCreation: true,
         requireApprovalOutreach: true,
@@ -191,6 +254,23 @@ export async function bootstrapOrganization(uid: string): Promise<void> {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } else {
+      const existing = snap.data();
+      const backfill: Record<string, unknown> = {};
+      if (!existing?.officialEmail) backfill.officialEmail = 'obsidianfang.dev@gmail.com';
+      if (!Array.isArray(existing?.providerPriorities) || existing.providerPriorities.length === 0) {
+        backfill.providerPriorities = DEFAULT_PROVIDER_PRIORITIES;
+      } else if (existing.providerPriorities.length < DEFAULT_PROVIDER_PRIORITIES.length) {
+        const merged = [...existing.providerPriorities];
+        for (const key of DEFAULT_PROVIDER_PRIORITIES) {
+          if (!merged.includes(key)) merged.push(key);
+        }
+        backfill.providerPriorities = merged.slice(0, 10);
+      }
+      if (existing?.allowAutoFailover === undefined) backfill.allowAutoFailover = true;
+      if (Object.keys(backfill).length > 0) {
+        await updateDoc(settingsRef, { ...backfill, updatedAt: serverTimestamp() });
+      }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `orgSettings/${uid}`);
@@ -255,11 +335,39 @@ export async function bootstrapOrganization(uid: string): Promise<void> {
           mandate: agent.mandate,
           preferredProvider: agent.preferredProvider,
           preferredModel: agent.preferredModel,
-          fallbackProvider: 'gemini',
+          fallbackProvider: agent.fallbackProvider,
+          capabilities: agent.capabilities,
+          tools: agent.tools,
+          lastStatus: 'READY',
           enabled: true,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      } else {
+        const existing = snap.data();
+        const agentPatch: Record<string, unknown> = {};
+        if (!Array.isArray(existing?.capabilities) || !Array.isArray(existing?.tools)) {
+          agentPatch.capabilities = agent.capabilities;
+          agentPatch.tools = agent.tools;
+        }
+        const hasUntouchedGeminiDefault =
+          !existing?.lastRunAt &&
+          existing?.preferredProvider === 'gemini' &&
+          (existing?.preferredModel === 'gemini-4-hydrogen' ||
+            existing?.preferredModel === 'gemini-3.1-flash-lite');
+        if (hasUntouchedGeminiDefault) {
+          agentPatch.preferredProvider = 'auto';
+          agentPatch.preferredModel = 'auto';
+          if (!existing?.fallbackProvider || existing?.fallbackProvider === 'groq') {
+            agentPatch.fallbackProvider = agent.fallbackProvider;
+          }
+        }
+        if (Object.keys(agentPatch).length > 0) {
+          await updateDoc(ref, {
+            ...agentPatch,
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `agentConfigs/${agentDocId}`);
@@ -315,9 +423,15 @@ export async function updateOrgSettings(
     Pick<
       OrgSettingsDoc,
       | 'orgName'
+      | 'officialEmail'
+      | 'websiteUrl'
+      | 'socialAccounts'
+      | 'contactInfo'
       | 'missionStatement'
       | 'communicationStyle'
       | 'transparencyDisclosure'
+      | 'providerPriorities'
+      | 'allowAutoFailover'
       | 'monthlyBudgetUsd'
       | 'requireApprovalAccountCreation'
       | 'requireApprovalOutreach'
@@ -329,9 +443,25 @@ export async function updateOrgSettings(
   try {
     const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (patch.orgName !== undefined) clean.orgName = clampStr(patch.orgName, 120) || 'Handshake Scout';
+    if (patch.officialEmail !== undefined) clean.officialEmail = clampStr(patch.officialEmail, 200);
+    if (patch.websiteUrl !== undefined) clean.websiteUrl = clampStr(patch.websiteUrl, 500);
+    if (patch.socialAccounts !== undefined) {
+      clean.socialAccounts = patch.socialAccounts
+        .slice(0, 15)
+        .map((s) => clampStr(s, 240))
+        .filter(Boolean);
+    }
+    if (patch.contactInfo !== undefined) clean.contactInfo = clampStr(patch.contactInfo, 500);
     if (patch.missionStatement !== undefined) clean.missionStatement = clampStr(patch.missionStatement, 2000);
     if (patch.communicationStyle !== undefined) clean.communicationStyle = clampStr(patch.communicationStyle, 1000);
     if (patch.transparencyDisclosure !== undefined) clean.transparencyDisclosure = clampStr(patch.transparencyDisclosure, 1000);
+    if (patch.providerPriorities !== undefined) {
+      clean.providerPriorities = patch.providerPriorities
+        .slice(0, 10)
+        .map((p) => clampStr(p, 64))
+        .filter(Boolean);
+    }
+    if (patch.allowAutoFailover !== undefined) clean.allowAutoFailover = Boolean(patch.allowAutoFailover);
     if (patch.monthlyBudgetUsd !== undefined) clean.monthlyBudgetUsd = Math.max(0, Math.min(10000, Number(patch.monthlyBudgetUsd) || 0));
     if (patch.requireApprovalAccountCreation !== undefined) clean.requireApprovalAccountCreation = Boolean(patch.requireApprovalAccountCreation);
     if (patch.requireApprovalOutreach !== undefined) clean.requireApprovalOutreach = Boolean(patch.requireApprovalOutreach);
@@ -370,6 +500,8 @@ export async function createMission(
       approvalReason: clampStr(input.approvalReason, 1000),
       resultSummary: '',
       errorMessage: '',
+      executionHistory: [],
+      providerSwitches: [],
       estimatedCostUsd: Math.max(0, Number(input.estimatedCostUsd) || 0),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -385,7 +517,16 @@ export async function updateMission(
   patch: Partial<
     Pick<
       MissionDoc,
-      'status' | 'planSummary' | 'tasks' | 'assignedAgents' | 'approvalReason' | 'resultSummary' | 'errorMessage' | 'estimatedCostUsd'
+      | 'status'
+      | 'planSummary'
+      | 'tasks'
+      | 'assignedAgents'
+      | 'approvalReason'
+      | 'resultSummary'
+      | 'errorMessage'
+      | 'executionHistory'
+      | 'providerSwitches'
+      | 'estimatedCostUsd'
     >
   >
 ): Promise<void> {
@@ -398,6 +539,12 @@ export async function updateMission(
     if (patch.approvalReason !== undefined) clean.approvalReason = clampStr(patch.approvalReason, 1000);
     if (patch.resultSummary !== undefined) clean.resultSummary = clampStr(patch.resultSummary, 8000);
     if (patch.errorMessage !== undefined) clean.errorMessage = clampStr(patch.errorMessage, 2000);
+    if (patch.executionHistory !== undefined) {
+      clean.executionHistory = patch.executionHistory.slice(-40).map((s) => clampStr(s, 400));
+    }
+    if (patch.providerSwitches !== undefined) {
+      clean.providerSwitches = patch.providerSwitches.slice(-20).map((s) => clampStr(s, 300));
+    }
     if (patch.estimatedCostUsd !== undefined) clean.estimatedCostUsd = Math.max(0, Number(patch.estimatedCostUsd) || 0);
     await updateDoc(doc(db, 'missions', missionId), clean);
   } catch (err) {
@@ -750,32 +897,44 @@ export async function upsertAIProvider(
 ): Promise<void> {
   const id = `${uid}_${input.providerKey}`.replace(/[^a-zA-Z0-9_-]/g, '');
   const ref = doc(db, 'aiProviders', id);
+  const cleanPayload: Record<string, unknown> = {
+    displayName: clampStr(input.displayName, 120),
+    endpointUrl: clampStr(input.endpointUrl, 500),
+    selectedModel: clampStr(input.selectedModel, 160),
+    costTier: input.costTier,
+    status: input.status,
+    lastError: clampStr(input.lastError, 1000),
+    lastLatencyMs: Math.max(0, Math.min(120000, Number(input.lastLatencyMs) || 0)),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.availableModels !== undefined) {
+    cleanPayload.availableModels = input.availableModels
+      .slice(0, 40)
+      .map((m) => clampStr(m, 160))
+      .filter(Boolean);
+  }
+  if (input.assignedAgents !== undefined) {
+    cleanPayload.assignedAgents = input.assignedAgents
+      .slice(0, 15)
+      .map((a) => clampStr(a, 64))
+      .filter(Boolean);
+  }
+  if (input.lastTestedAt !== undefined) cleanPayload.lastTestedAt = clampStr(input.lastTestedAt, 64);
+  if (input.rateLimitInfo !== undefined) cleanPayload.rateLimitInfo = clampStr(input.rateLimitInfo, 500);
+  if (input.usageInfo !== undefined) cleanPayload.usageInfo = clampStr(input.usageInfo, 500);
+  if (input.circuitState !== undefined) cleanPayload.circuitState = input.circuitState;
+  if (input.priority !== undefined) cleanPayload.priority = Math.max(0, Math.min(100, Number(input.priority) || 0));
+
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      await updateDoc(ref, {
-        displayName: clampStr(input.displayName, 120),
-        endpointUrl: clampStr(input.endpointUrl, 500),
-        selectedModel: clampStr(input.selectedModel, 160),
-        costTier: input.costTier,
-        status: input.status,
-        lastError: clampStr(input.lastError, 1000),
-        lastLatencyMs: Math.max(0, Math.min(120000, Number(input.lastLatencyMs) || 0)),
-        updatedAt: serverTimestamp(),
-      });
+      await updateDoc(ref, cleanPayload);
     } else {
       await setDoc(ref, {
         ownerId: uid,
         providerKey: input.providerKey,
-        displayName: clampStr(input.displayName, 120),
-        endpointUrl: clampStr(input.endpointUrl, 500),
-        selectedModel: clampStr(input.selectedModel, 160),
-        costTier: input.costTier,
-        status: input.status,
-        lastError: clampStr(input.lastError, 1000),
-        lastLatencyMs: Math.max(0, Math.min(120000, Number(input.lastLatencyMs) || 0)),
+        ...cleanPayload,
         createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
     }
   } catch (err) {
@@ -785,13 +944,41 @@ export async function upsertAIProvider(
 
 export async function updateAgentConfig(
   agentId: string,
-  patch: Partial<Pick<AgentConfigDoc, 'preferredProvider' | 'preferredModel' | 'fallbackProvider' | 'enabled'>>
+  patch: Partial<
+    Pick<
+      AgentConfigDoc,
+      | 'preferredProvider'
+      | 'preferredModel'
+      | 'fallbackProvider'
+      | 'capabilities'
+      | 'tools'
+      | 'lastStatus'
+      | 'lastRunAt'
+      | 'lastError'
+      | 'enabled'
+    >
+  >
 ): Promise<void> {
   try {
     const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (patch.preferredProvider !== undefined) clean.preferredProvider = clampStr(patch.preferredProvider, 64);
     if (patch.preferredModel !== undefined) clean.preferredModel = clampStr(patch.preferredModel, 160);
     if (patch.fallbackProvider !== undefined) clean.fallbackProvider = clampStr(patch.fallbackProvider, 64);
+    if (patch.capabilities !== undefined) {
+      clean.capabilities = patch.capabilities
+        .slice(0, 12)
+        .map((c) => clampStr(c, 160))
+        .filter(Boolean);
+    }
+    if (patch.tools !== undefined) {
+      clean.tools = patch.tools
+        .slice(0, 12)
+        .map((t) => clampStr(t, 120))
+        .filter(Boolean);
+    }
+    if (patch.lastStatus !== undefined) clean.lastStatus = clampStr(patch.lastStatus, 64);
+    if (patch.lastRunAt !== undefined) clean.lastRunAt = clampStr(patch.lastRunAt, 64);
+    if (patch.lastError !== undefined) clean.lastError = clampStr(patch.lastError, 1000);
     if (patch.enabled !== undefined) clean.enabled = Boolean(patch.enabled);
     await updateDoc(doc(db, 'agentConfigs', agentId), clean);
   } catch (err) {
@@ -956,5 +1143,144 @@ export async function createSelfConfigReport(
     return id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `selfConfigReports/${id}`);
+  }
+}
+
+export function subscribeAdmins(
+  onData: (admins: AdminDoc[]) => void,
+  onPermissionDenied?: () => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'admins'),
+    (snapshot) => {
+      const rows = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<AdminDoc, 'id'>),
+      }));
+      onData(rows);
+    },
+    (error) => {
+      const code = (error as { code?: string })?.code;
+      if (code === 'permission-denied') {
+        onPermissionDenied?.();
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, 'admins');
+    }
+  );
+}
+
+export async function addVerifiedAdmin(
+  currentUid: string,
+  targetUid: string,
+  email: string
+): Promise<void> {
+  const cleanTargetUid = clampStr(targetUid, 128).replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanEmail = clampStr(email, 200);
+  if (!cleanTargetUid || !cleanEmail.includes('@')) {
+    throw new Error('A valid target UID and verified email address are required.');
+  }
+  try {
+    await setDoc(doc(db, 'admins', cleanTargetUid), {
+      uid: cleanTargetUid,
+      email: cleanEmail,
+      grantedBy: currentUid,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `admins/${cleanTargetUid}`);
+  }
+}
+
+export async function removeVerifiedAdmin(targetUid: string): Promise<void> {
+  const cleanTargetUid = clampStr(targetUid, 128).replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanTargetUid) {
+    throw new Error('Target UID is required.');
+  }
+  try {
+    await deleteDoc(doc(db, 'admins', cleanTargetUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `admins/${cleanTargetUid}`);
+  }
+}
+
+export async function upsertSupportingModelDoc(
+  uid: string,
+  entry: SupportingModelEntry
+): Promise<void> {
+  const safeSuffix = entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96) || 'model';
+  const docId = `${uid}_${safeSuffix}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const safeProviderKey = entry.providerKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  const ref = doc(db, 'supportingModels', docId);
+  const cleanCapabilities = (entry.capabilities || [])
+    .slice(0, 12)
+    .map((c) => clampStr(c, 64))
+    .filter(Boolean);
+
+  const mutableFields = {
+    displayName: clampStr(entry.displayName, 200) || entry.modelId.slice(0, 200),
+    status: entry.status,
+    capabilities: cleanCapabilities,
+    contextWindow:
+      entry.contextWindow === null || entry.contextWindow === undefined
+        ? null
+        : Math.max(0, Math.min(10_000_000, Math.round(Number(entry.contextWindow) || 0))),
+    costTier: entry.costTier,
+    supportsJsonSchema: Boolean(entry.supportsJsonSchema),
+    reliabilityScore: Math.max(0, Math.min(100, Number(entry.reliabilityScore) || 0)),
+    avgLatencyMs: Math.max(0, Math.min(120_000, Math.round(Number(entry.avgLatencyMs) || 0))),
+    calls: Math.max(0, Math.round(Number(entry.calls) || 0)),
+    failures: Math.max(0, Math.round(Number(entry.failures) || 0)),
+    totalTokens: Math.max(0, Math.round(Number(entry.totalTokens) || 0)),
+    lastUsedAt: entry.lastUsedAt ? clampStr(entry.lastUsedAt, 64) : null,
+    lastVerifiedAt: entry.lastVerifiedAt ? clampStr(entry.lastVerifiedAt, 64) : null,
+    deprecatedAt: entry.deprecatedAt ? clampStr(entry.deprecatedAt, 64) : null,
+    replacementModelId: entry.replacementModelId ? clampStr(entry.replacementModelId, 200) : null,
+    notes: clampStr(entry.notes, 1000),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        ownerId: uid,
+        providerKey: safeProviderKey,
+        modelId: clampStr(entry.modelId, 200) || safeSuffix,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `supportingModels/${docId}`);
+  }
+}
+
+export async function recordProviderDiscoveryDoc(
+  uid: string,
+  evt: ProviderDiscoveryEvent
+): Promise<string> {
+  const cleanId = makeDocId('pdisc');
+  const cleanReplacements = (evt.replacements || [])
+    .slice(0, 40)
+    .map((r) => clampStr(`${r.oldModel} -> ${r.replacementModel}`, 300))
+    .filter(Boolean);
+
+  try {
+    await setDoc(doc(db, 'providerDiscoveries', cleanId), {
+      ownerId: uid,
+      source: clampStr(evt.source, 160) || 'openrouter-catalog',
+      ...(evt.providerKey ? { providerKey: clampStr(evt.providerKey, 64) } : {}),
+      newModels: (evt.newModels || []).slice(0, 40).map((m) => clampStr(m, 200)).filter(Boolean),
+      deprecatedModels: (evt.deprecatedModels || []).slice(0, 40).map((m) => clampStr(m, 200)).filter(Boolean),
+      replacements: cleanReplacements,
+      summary: clampStr(evt.summary, 2000) || 'Provider catalog sync completed.',
+      createdAt: serverTimestamp(),
+    });
+    return cleanId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `providerDiscoveries/${cleanId}`);
   }
 }

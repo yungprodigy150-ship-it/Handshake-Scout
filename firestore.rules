@@ -51,6 +51,45 @@ service cloud.firestore {
         && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen));
     }
 
+    function isValidConversationHistory(arr) {
+      return arr is list
+        && arr.size() <= 30
+        && (
+          arr.size() == 0 || (
+            arr[0] is map
+            && arr[0].keys().hasAll(['role', 'timestamp', 'channel', 'note'])
+            && arr[0].keys().hasOnly(['role', 'timestamp', 'channel', 'note'])
+            && arr[0].role in ['SCOUT', 'PROSPECT']
+            && isValidShortString(arr[0].timestamp, 1, 64)
+            && isValidShortString(arr[0].channel, 1, 64)
+            && isValidShortString(arr[0].note, 0, 1500)
+          )
+        );
+    }
+
+    // 0. Admins Registry (verified admins only for writes; self or admin for reads)
+    function isValidAdmin(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == adminUid
+        && isValidShortString(data.email, 3, 200)
+        && isValidId(data.grantedBy)
+        && data.createdAt is timestamp;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid)
+        && isAdmin()
+        && isValidAdmin(incoming(), adminUid)
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminUid) && isAdmin() && adminUid != request.auth.uid;
+    }
+
     // 1. Missions
     function isValidMission(data) {
       return data.keys().hasAll([
@@ -60,7 +99,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'objective', 'status', 'priority', 'businessId',
           'planSummary', 'tasks', 'assignedAgents', 'approvalReason',
-          'resultSummary', 'errorMessage', 'estimatedCostUsd', 'createdAt', 'updatedAt'
+          'resultSummary', 'errorMessage', 'executionHistory', 'providerSwitches',
+          'estimatedCostUsd', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
@@ -72,6 +112,8 @@ service cloud.firestore {
         && isValidOptionalString(data, 'approvalReason', 1000)
         && isValidOptionalString(data, 'resultSummary', 8000)
         && isValidOptionalString(data, 'errorMessage', 2000)
+        && (!('executionHistory' in data) || isValidStringArray(data.executionHistory, 40, 400))
+        && (!('providerSwitches' in data) || isValidStringArray(data.providerSwitches, 20, 300))
         && data.tasks is list && data.tasks.size() <= 20
         && isValidStringArray(data.assignedAgents, 10, 64)
         && data.estimatedCostUsd is number && data.estimatedCostUsd >= 0 && data.estimatedCostUsd <= 10000
@@ -98,7 +140,8 @@ service cloud.firestore {
             && !(existing().status in ['COMPLETED', 'CANCELLED'])
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'planSummary', 'tasks', 'assignedAgents',
-              'approvalReason', 'resultSummary', 'errorMessage', 'estimatedCostUsd', 'updatedAt'
+              'approvalReason', 'resultSummary', 'errorMessage',
+              'executionHistory', 'providerSwitches', 'estimatedCostUsd', 'updatedAt'
             ])
           )
         );
@@ -228,7 +271,7 @@ service cloud.firestore {
         && data.status in ['DRAFT', 'WAITING_APPROVAL', 'APPROVED', 'SENT', 'REPLIED', 'OPTED_OUT', 'FAILED']
         && isValidOptionalString(data, 'followUpDate', 64)
         && isValidOptionalString(data, 'replyNotes', 2000)
-        && (!('conversationHistory' in data) || isValidStringArray(data.conversationHistory, 20, 600))
+        && (!('conversationHistory' in data) || isValidConversationHistory(data.conversationHistory))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -385,7 +428,9 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'providerKey', 'displayName', 'costTier', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'ownerId', 'providerKey', 'displayName', 'endpointUrl', 'selectedModel',
-          'costTier', 'status', 'lastError', 'lastLatencyMs', 'createdAt', 'updatedAt'
+          'costTier', 'status', 'availableModels', 'assignedAgents', 'lastTestedAt',
+          'rateLimitInfo', 'usageInfo', 'circuitState', 'priority',
+          'lastError', 'lastLatencyMs', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
@@ -394,7 +439,18 @@ service cloud.firestore {
         && isValidOptionalString(data, 'endpointUrl', 500)
         && isValidOptionalString(data, 'selectedModel', 160)
         && data.costTier in ['FREE_TIER', 'LOCAL_FREE', 'PAYG', 'UNVERIFIED']
-        && data.status in ['OPERATIONAL', 'MISSING_CREDENTIALS', 'UNREACHABLE', 'UNTESTED']
+        && data.status in [
+          'UNCONFIGURED', 'CONFIGURED', 'UNTESTED', 'HEALTHY', 'DEGRADED',
+          'RATE_LIMITED', 'QUOTA_EXHAUSTED', 'AUTH_FAILED', 'UNAVAILABLE',
+          'OPERATIONAL', 'MISSING_CREDENTIALS', 'UNREACHABLE'
+        ]
+        && (!('availableModels' in data) || isValidStringArray(data.availableModels, 40, 160))
+        && (!('assignedAgents' in data) || isValidStringArray(data.assignedAgents, 15, 64))
+        && isValidOptionalString(data, 'lastTestedAt', 64)
+        && isValidOptionalString(data, 'rateLimitInfo', 500)
+        && isValidOptionalString(data, 'usageInfo', 500)
+        && (!('circuitState' in data) || data.circuitState in ['CLOSED', 'OPEN', 'HALF_OPEN'])
+        && (!('priority' in data) || (data.priority is number && data.priority >= 0 && data.priority <= 100))
         && isValidOptionalString(data, 'lastError', 1000)
         && (!('lastLatencyMs' in data) || (data.lastLatencyMs is number && data.lastLatencyMs >= 0 && data.lastLatencyMs <= 120000))
         && data.createdAt is timestamp
@@ -418,7 +474,9 @@ service cloud.firestore {
         && (isOwner(existing().ownerId) || isAdmin())
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'endpointUrl', 'selectedModel', 'costTier',
-          'status', 'lastError', 'lastLatencyMs', 'updatedAt'
+          'status', 'availableModels', 'assignedAgents', 'lastTestedAt',
+          'rateLimitInfo', 'usageInfo', 'circuitState', 'priority',
+          'lastError', 'lastLatencyMs', 'updatedAt'
         ]);
       allow delete: if isValidId(providerId) && (isOwner(existing().ownerId) || isAdmin());
     }
@@ -428,7 +486,8 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'roleKey', 'name', 'preferredProvider', 'preferredModel', 'enabled', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'ownerId', 'roleKey', 'name', 'mandate', 'preferredProvider',
-          'preferredModel', 'fallbackProvider', 'enabled', 'createdAt', 'updatedAt'
+          'preferredModel', 'fallbackProvider', 'capabilities', 'tools',
+          'lastStatus', 'lastRunAt', 'lastError', 'enabled', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
@@ -438,6 +497,11 @@ service cloud.firestore {
         && isValidShortString(data.preferredProvider, 1, 64)
         && isValidShortString(data.preferredModel, 1, 160)
         && isValidOptionalString(data, 'fallbackProvider', 64)
+        && (!('capabilities' in data) || isValidStringArray(data.capabilities, 12, 160))
+        && (!('tools' in data) || isValidStringArray(data.tools, 12, 120))
+        && isValidOptionalString(data, 'lastStatus', 64)
+        && isValidOptionalString(data, 'lastRunAt', 64)
+        && isValidOptionalString(data, 'lastError', 1000)
         && data.enabled is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -459,7 +523,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (isOwner(existing().ownerId) || isAdmin())
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'mandate', 'preferredProvider', 'preferredModel', 'fallbackProvider', 'enabled', 'updatedAt'
+          'name', 'mandate', 'preferredProvider', 'preferredModel', 'fallbackProvider',
+          'capabilities', 'tools', 'lastStatus', 'lastRunAt', 'lastError', 'enabled', 'updatedAt'
         ]);
       allow delete: if isValidId(agentId) && (isOwner(existing().ownerId) || isAdmin());
     }
@@ -555,17 +620,25 @@ service cloud.firestore {
           'requireApprovalPaidServices', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'orgName', 'missionStatement', 'communicationStyle',
-          'transparencyDisclosure', 'monthlyBudgetUsd',
+          'ownerId', 'orgName', 'officialEmail', 'websiteUrl', 'socialAccounts', 'contactInfo',
+          'missionStatement', 'communicationStyle',
+          'transparencyDisclosure', 'providerPriorities', 'allowAutoFailover',
+          'monthlyBudgetUsd',
           'requireApprovalAccountCreation', 'requireApprovalOutreach',
           'requireApprovalPaidServices', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && isValidShortString(data.orgName, 1, 120)
+        && isValidOptionalString(data, 'officialEmail', 200)
+        && isValidOptionalString(data, 'websiteUrl', 500)
+        && (!('socialAccounts' in data) || isValidStringArray(data.socialAccounts, 15, 240))
+        && isValidOptionalString(data, 'contactInfo', 500)
         && isValidOptionalString(data, 'missionStatement', 2000)
         && isValidOptionalString(data, 'communicationStyle', 1000)
         && isValidOptionalString(data, 'transparencyDisclosure', 1000)
+        && (!('providerPriorities' in data) || isValidStringArray(data.providerPriorities, 10, 64))
+        && (!('allowAutoFailover' in data) || data.allowAutoFailover is bool)
         && data.monthlyBudgetUsd is number && data.monthlyBudgetUsd >= 0 && data.monthlyBudgetUsd <= 10000
         && data.requireApprovalAccountCreation is bool
         && data.requireApprovalOutreach is bool
@@ -590,7 +663,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (isOwner(userId) || isAdmin())
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'orgName', 'missionStatement', 'communicationStyle', 'transparencyDisclosure',
+          'orgName', 'officialEmail', 'websiteUrl', 'socialAccounts', 'contactInfo',
+          'missionStatement', 'communicationStyle', 'transparencyDisclosure',
+          'providerPriorities', 'allowAutoFailover',
           'monthlyBudgetUsd', 'requireApprovalAccountCreation', 'requireApprovalOutreach',
           'requireApprovalPaidServices', 'updatedAt'
         ]);
@@ -701,6 +776,97 @@ service cloud.firestore {
       allow create: if isValidId(reportId)
         && isVerifiedUser()
         && isValidSelfConfigReport(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 16. Supporting AI Model Registry
+    function isValidSupportingModel(data) {
+      return data.keys().hasAll([
+          'ownerId', 'providerKey', 'modelId', 'displayName',
+          'status', 'costTier', 'reliabilityScore', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'providerKey', 'modelId', 'displayName', 'status',
+          'capabilities', 'contextWindow', 'costTier', 'supportsJsonSchema',
+          'reliabilityScore', 'avgLatencyMs', 'calls', 'failures', 'totalTokens',
+          'lastUsedAt', 'lastVerifiedAt', 'deprecatedAt', 'replacementModelId',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.providerKey)
+        && isValidShortString(data.modelId, 1, 200)
+        && isValidShortString(data.displayName, 1, 200)
+        && data.status in ['VERIFIED_FREE', 'AVAILABLE_UNVERIFIED', 'RATE_LIMITED', 'DEPRECATED', 'PAYG_BLOCKED']
+        && (!('capabilities' in data) || isValidStringArray(data.capabilities, 12, 64))
+        && (!('contextWindow' in data) || data.contextWindow == null || (data.contextWindow is number && data.contextWindow >= 0 && data.contextWindow <= 10000000))
+        && data.costTier in ['FREE_TIER', 'LOCAL_FREE', 'PAYG', 'UNVERIFIED']
+        && (!('supportsJsonSchema' in data) || data.supportsJsonSchema is bool)
+        && data.reliabilityScore is number && data.reliabilityScore >= 0 && data.reliabilityScore <= 100
+        && (!('avgLatencyMs' in data) || (data.avgLatencyMs is number && data.avgLatencyMs >= 0 && data.avgLatencyMs <= 120000))
+        && (!('calls' in data) || (data.calls is number && data.calls >= 0))
+        && (!('failures' in data) || (data.failures is number && data.failures >= 0))
+        && (!('totalTokens' in data) || (data.totalTokens is number && data.totalTokens >= 0))
+        && (!('lastUsedAt' in data) || data.lastUsedAt == null || isValidShortString(data.lastUsedAt, 0, 64))
+        && (!('lastVerifiedAt' in data) || data.lastVerifiedAt == null || isValidShortString(data.lastVerifiedAt, 0, 64))
+        && (!('deprecatedAt' in data) || data.deprecatedAt == null || isValidShortString(data.deprecatedAt, 0, 64))
+        && (!('replacementModelId' in data) || data.replacementModelId == null || isValidShortString(data.replacementModelId, 0, 200))
+        && isValidOptionalString(data, 'notes', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /supportingModels/{modelId} {
+      allow get: if isValidId(modelId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(modelId)
+        && isVerifiedUser()
+        && isValidSupportingModel(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(modelId)
+        && isValidSupportingModel(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().providerKey == existing().providerKey
+        && incoming().modelId == existing().modelId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().ownerId) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'status', 'capabilities', 'contextWindow', 'costTier',
+          'supportsJsonSchema', 'reliabilityScore', 'avgLatencyMs', 'calls', 'failures',
+          'totalTokens', 'lastUsedAt', 'lastVerifiedAt', 'deprecatedAt',
+          'replacementModelId', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(modelId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // 17. Provider & Model Catalog Discoveries (Append-only)
+    function isValidProviderDiscovery(data) {
+      return data.keys().hasAll(['ownerId', 'source', 'newModels', 'deprecatedModels', 'summary', 'createdAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'source', 'providerKey', 'newModels',
+          'deprecatedModels', 'replacements', 'summary', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidShortString(data.source, 1, 160)
+        && isValidOptionalString(data, 'providerKey', 64)
+        && isValidStringArray(data.newModels, 40, 200)
+        && isValidStringArray(data.deprecatedModels, 40, 200)
+        && (!('replacements' in data) || isValidStringArray(data.replacements, 40, 300))
+        && isValidShortString(data.summary, 1, 2000)
+        && data.createdAt is timestamp;
+    }
+
+    match /providerDiscoveries/{discoveryId} {
+      allow get: if isValidId(discoveryId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(discoveryId)
+        && isVerifiedUser()
+        && isValidProviderDiscovery(incoming())
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if false;

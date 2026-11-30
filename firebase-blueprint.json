@@ -19,6 +19,8 @@
         "approvalReason": { "type": "string", "maxLength": 1000 },
         "resultSummary": { "type": "string", "maxLength": 8000 },
         "errorMessage": { "type": "string", "maxLength": 2000 },
+        "executionHistory": { "type": "array", "description": "Up to 40 execution checkpoint summary entries." },
+        "providerSwitches": { "type": "array", "description": "Up to 20 AI provider failover audit entries." },
         "estimatedCostUsd": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -98,7 +100,7 @@
         },
         "followUpDate": { "type": "string", "maxLength": 64 },
         "replyNotes": { "type": "string", "maxLength": 2000 },
-        "conversationHistory": { "type": "array", "description": "Up to 20 timestamped conversation entries." },
+        "conversationHistory": { "type": "array", "description": "Up to 30 timestamped conversation entry maps." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -175,7 +177,30 @@
         "endpointUrl": { "type": "string", "maxLength": 500 },
         "selectedModel": { "type": "string", "maxLength": 160 },
         "costTier": { "type": "string", "enum": ["FREE_TIER", "LOCAL_FREE", "PAYG", "UNVERIFIED"] },
-        "status": { "type": "string", "enum": ["OPERATIONAL", "MISSING_CREDENTIALS", "UNREACHABLE", "UNTESTED"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "UNCONFIGURED",
+            "CONFIGURED",
+            "UNTESTED",
+            "HEALTHY",
+            "DEGRADED",
+            "RATE_LIMITED",
+            "QUOTA_EXHAUSTED",
+            "AUTH_FAILED",
+            "UNAVAILABLE",
+            "OPERATIONAL",
+            "MISSING_CREDENTIALS",
+            "UNREACHABLE"
+          ]
+        },
+        "availableModels": { "type": "array", "description": "Up to 40 discovered model names." },
+        "assignedAgents": { "type": "array", "description": "Up to 15 assigned agent role keys." },
+        "lastTestedAt": { "type": "string", "maxLength": 64 },
+        "rateLimitInfo": { "type": "string", "maxLength": 500 },
+        "usageInfo": { "type": "string", "maxLength": 500 },
+        "circuitState": { "type": "string", "enum": ["CLOSED", "OPEN", "HALF_OPEN"] },
+        "priority": { "type": "number" },
         "lastError": { "type": "string", "maxLength": 1000 },
         "lastLatencyMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -195,6 +220,11 @@
         "preferredProvider": { "type": "string", "maxLength": 64 },
         "preferredModel": { "type": "string", "maxLength": 160 },
         "fallbackProvider": { "type": "string", "maxLength": 64 },
+        "capabilities": { "type": "array", "description": "Up to 12 agent capabilities." },
+        "tools": { "type": "array", "description": "Up to 12 bound tools." },
+        "lastStatus": { "type": "string", "maxLength": 64 },
+        "lastRunAt": { "type": "string", "maxLength": 64 },
+        "lastError": { "type": "string", "maxLength": 1000 },
         "enabled": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -246,9 +276,15 @@
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "orgName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "officialEmail": { "type": "string", "maxLength": 200 },
+        "websiteUrl": { "type": "string", "maxLength": 500 },
+        "socialAccounts": { "type": "array", "description": "Up to 15 configured official social URLs/handles." },
+        "contactInfo": { "type": "string", "maxLength": 500 },
         "missionStatement": { "type": "string", "maxLength": 2000 },
         "communicationStyle": { "type": "string", "maxLength": 1000 },
         "transparencyDisclosure": { "type": "string", "maxLength": 1000 },
+        "providerPriorities": { "type": "array", "description": "Ordered AI provider priority keys (up to 10)." },
+        "allowAutoFailover": { "type": "boolean" },
         "monthlyBudgetUsd": { "type": "number" },
         "requireApprovalAccountCreation": { "type": "boolean" },
         "requireApprovalOutreach": { "type": "boolean" },
@@ -311,6 +347,66 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "attempted", "whyNeeded", "toolUsed", "succeeded", "requiresHumanIntervention", "recommendations", "createdAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Verified platform administrator record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "SupportingModel": {
+      "title": "SupportingModel",
+      "description": "Supporting AI model registry entry tracking zero-cost status, capability suitability, context window, and reliability telemetry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "status": {
+          "type": "string",
+          "enum": ["VERIFIED_FREE", "AVAILABLE_UNVERIFIED", "RATE_LIMITED", "DEPRECATED", "PAYG_BLOCKED"]
+        },
+        "capabilities": { "type": "array", "description": "Up to 12 TaskCategory tags." },
+        "contextWindow": { "type": "number" },
+        "costTier": { "type": "string", "enum": ["FREE_TIER", "LOCAL_FREE", "PAYG", "UNVERIFIED"] },
+        "supportsJsonSchema": { "type": "boolean" },
+        "reliabilityScore": { "type": "number" },
+        "avgLatencyMs": { "type": "number" },
+        "calls": { "type": "number" },
+        "failures": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "lastUsedAt": { "type": "string", "maxLength": 64 },
+        "lastVerifiedAt": { "type": "string", "maxLength": 64 },
+        "deprecatedAt": { "type": "string", "maxLength": 64 },
+        "replacementModelId": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "providerKey", "modelId", "displayName", "status", "costTier", "reliabilityScore", "createdAt", "updatedAt"]
+    },
+    "ProviderDiscovery": {
+      "title": "ProviderDiscovery",
+      "description": "Append-only record of recurring AI provider and model catalog discovery runs.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "source": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "providerKey": { "type": "string", "maxLength": 64 },
+        "newModels": { "type": "array", "description": "Up to 40 newly discovered model IDs." },
+        "deprecatedModels": { "type": "array", "description": "Up to 40 deprecated model IDs." },
+        "replacements": { "type": "array", "description": "Up to 40 replacement mappings." },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "source", "newModels", "deprecatedModels", "summary", "createdAt"]
     }
   },
   "firestore": {
@@ -373,6 +469,18 @@
     "/selfConfigReports/{reportId}": {
       "schema": { "$ref": "#/entities/SelfConfigReport" },
       "description": "Immutable self-configuration and self-improvement activity reports."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Explicitly authorized platform administrators managed by verified admins."
+    },
+    "/supportingModels/{modelId}": {
+      "schema": { "$ref": "#/entities/SupportingModel" },
+      "description": "Supporting AI model registry entries synced from backend discovery & telemetry."
+    },
+    "/providerDiscoveries/{discoveryId}": {
+      "schema": { "$ref": "#/entities/ProviderDiscovery" },
+      "description": "Append-only recurring provider catalog discovery and deprecation audit events."
     }
   }
 }

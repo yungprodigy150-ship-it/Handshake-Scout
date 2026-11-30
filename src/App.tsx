@@ -57,10 +57,12 @@ import {
   createDiscoveredTool,
   createMemoryEntry,
   createOutreachMessage,
+  recordProviderDiscoveryDoc,
   subscribeOrgSettings,
   subscribeOwnerCollection,
   updateMission,
   upsertLeadWithDedupe,
+  upsertSupportingModelDoc,
 } from './lib/firestoreStore';
 import type {
   AgentConfigDoc,
@@ -82,8 +84,10 @@ import type {
   NavSection,
   OrgSettingsDoc,
   OutreachMessageDoc,
+  ProviderDiscoveryEvent,
   ProviderInventoryItem,
   SelfConfigReportDoc,
+  SupportingModelEntry,
 } from './types';
 
 interface NavGroup {
@@ -165,6 +169,9 @@ function ScoutWorkspace() {
   const [infraSnapshot, setInfraSnapshot] = useState<InfrastructureSnapshot | null>(null);
   const [providerInventory, setProviderInventory] = useState<ProviderInventoryItem[]>([]);
   const [channelInventory, setChannelInventory] = useState<ChannelInventoryItem[]>([]);
+  const [supportingModels, setSupportingModels] = useState<SupportingModelEntry[]>([]);
+  const [providerDiscoveries, setProviderDiscoveries] = useState<ProviderDiscoveryEvent[]>([]);
+  const [lastDiscoveryAt, setLastDiscoveryAt] = useState<string | null>(null);
   const [backgroundJobs, setBackgroundJobs] = useState<BackgroundMissionJob[]>([]);
 
   // Refs for race-free background job synchronization across route switches
@@ -215,19 +222,68 @@ function ScoutWorkspace() {
   const scopedMemories = useMemo(() => scopeFilter(memories), [memories, scopeFilter]);
 
   const refreshServerInventory = useCallback(async () => {
-    try {
-      const data = await apiFetch<{
+    const [infraRes, modelsRes] = await Promise.allSettled([
+      apiFetch<{
         snapshot: InfrastructureSnapshot;
         providers: ProviderInventoryItem[];
         integrations: { channels: ChannelInventoryItem[] };
-      }>('/api/infra/status');
-      setInfraSnapshot(data.snapshot);
-      setProviderInventory(data.providers);
-      setChannelInventory(data.integrations.channels);
-    } catch {
-      // Handled gracefully in UI
+      }>('/api/infra/status'),
+      apiFetch<{
+        lastDiscoveryAt: string | null;
+        models: SupportingModelEntry[];
+        discoveries: ProviderDiscoveryEvent[];
+      }>('/api/providers/models'),
+    ]);
+
+    if (infraRes.status === 'fulfilled') {
+      setInfraSnapshot(infraRes.value.snapshot);
+      setProviderInventory(infraRes.value.providers);
+      setChannelInventory(infraRes.value.integrations.channels);
+    }
+    if (modelsRes.status === 'fulfilled') {
+      setSupportingModels(modelsRes.value.models || []);
+      setProviderDiscoveries(modelsRes.value.discoveries || []);
+      setLastDiscoveryAt(modelsRes.value.lastDiscoveryAt ?? null);
     }
   }, []);
+
+  const handleRefreshDiscovery = useCallback(
+    async (verifyDocsWithBrowser = false) => {
+      const res = await apiFetch<{
+        event: ProviderDiscoveryEvent;
+        snapshot: {
+          lastDiscoveryAt: string | null;
+          models: SupportingModelEntry[];
+          discoveries: ProviderDiscoveryEvent[];
+        };
+      }>('/api/providers/discover-refresh', {
+        method: 'POST',
+        body: JSON.stringify({ verifyDocsWithBrowser }),
+      });
+
+      if (res.snapshot) {
+        setSupportingModels(res.snapshot.models || []);
+        setProviderDiscoveries(res.snapshot.discoveries || []);
+        setLastDiscoveryAt(res.snapshot.lastDiscoveryAt ?? null);
+      }
+
+      if (user && user.emailVerified && res.event) {
+        await recordProviderDiscoveryDoc(user.uid, res.event).catch(() => undefined);
+        const topModels = (res.snapshot?.models || []).slice(0, 25);
+        await Promise.allSettled(topModels.map((m) => upsertSupportingModelDoc(user.uid, m)));
+        await appendExecutionLog(user.uid, {
+          agentRole: 'AI_SYSTEMS',
+          action: 'MODEL_CATALOG_SYNCED',
+          outcome: 'SUCCESS',
+          detail: res.event.summary,
+        }).catch(() => undefined);
+      }
+
+      await refreshServerInventory();
+      return res;
+    },
+    [user, refreshServerInventory]
+  );
 
   const persistBatchArtifacts = useCallback(
     async (uid: string, job: BackgroundMissionJob, batch: BackgroundJobArtifactBatch) => {
@@ -362,7 +418,14 @@ function ScoutWorkspace() {
         }
 
         const mappedStatus = job.status === 'QUEUED' ? 'PENDING' : job.status;
-        const digest = `${mappedStatus}|${job.updatedAt}|${job.tasks.map((t) => `${t.stepId}:${t.status}`).join(',')}`;
+        const executionHistoryStrings = (job.executionHistory || [])
+          .slice(-40)
+          .map((h) => `[${h.timestamp}] ${h.event}${h.provider ? ` (${h.provider})` : ''}: ${h.detail}`.slice(0, 400));
+        const providerSwitchStrings = (job.providerSwitches || [])
+          .slice(-20)
+          .map((s) => `[${s.timestamp}] ${s.fromProvider} -> ${s.toProvider} [${s.status}]: ${s.reason}`.slice(0, 300));
+
+        const digest = `${mappedStatus}|${job.updatedAt}|${job.tasks.map((t) => `${t.stepId}:${t.status}`).join(',')}|${executionHistoryStrings.length}|${providerSwitchStrings.length}`;
         if (syncedMissionStateRef.current.get(job.missionId) !== digest) {
           syncedMissionStateRef.current.set(job.missionId, digest);
           const resultSummary =
@@ -378,6 +441,8 @@ function ScoutWorkspace() {
             tasks: job.tasks,
             approvalReason: job.approvalReason || '',
             errorMessage: job.errorMessage || '',
+            executionHistory: executionHistoryStrings,
+            providerSwitches: providerSwitchStrings,
             ...(resultSummary ? { resultSummary } : {}),
           }).catch(() => undefined);
         }
@@ -652,8 +717,10 @@ function ScoutWorkspace() {
               agents={agentConfigs}
               providerInventory={providerInventory}
               providers={aiProviders}
+              supportingModels={supportingModels}
               activeBusiness={activeBusiness}
               businesses={businesses}
+              orgSettings={orgSettings}
             />
           )}
           {activeSection === 'browser' && (
@@ -664,6 +731,7 @@ function ScoutWorkspace() {
               uid={user.uid}
               activeBusiness={activeBusiness}
               businesses={businesses}
+              orgSettings={orgSettings}
               onNavigate={handleSelectSection}
             />
           )}
@@ -742,6 +810,7 @@ function ScoutWorkspace() {
               snapshot={infraSnapshot}
               providers={providerInventory}
               savedProviders={aiProviders}
+              supportingModels={supportingModels}
               integrations={integrationRecords}
               tools={discoveredTools}
               accounts={brandAccounts}
@@ -756,11 +825,24 @@ function ScoutWorkspace() {
               inventory={providerInventory}
               savedProviders={aiProviders}
               providerUsage={infraSnapshot?.providerUsage || []}
+              supportingModels={supportingModels}
+              providerDiscoveries={providerDiscoveries}
+              lastDiscoveryAt={lastDiscoveryAt}
+              orgSettings={orgSettings}
+              agents={agentConfigs}
               onRefreshInventory={refreshServerInventory}
+              onRunDiscoveryRefresh={handleRefreshDiscovery}
+              onOpenBrowserUrl={async (url) => {
+                await apiFetch('/api/browser/tabs', {
+                  method: 'POST',
+                  body: JSON.stringify({ url }),
+                });
+                handleSelectSection('browser');
+              }}
             />
           )}
           {activeSection === 'tool-discovery' && (
-            <ToolDiscoveryView uid={user.uid} tools={discoveredTools} />
+            <ToolDiscoveryView uid={user.uid} tools={discoveredTools} orgSettings={orgSettings} />
           )}
           {activeSection === 'memory' && (
             <MemoryView uid={user.uid} memories={scopedMemories} activeBusiness={activeBusiness} />

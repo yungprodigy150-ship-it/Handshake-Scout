@@ -16,7 +16,12 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/firebase';
 import { createMemoryEntry, upsertLeadWithDedupe } from '../lib/firestoreStore';
-import type { BrowserTabSnapshot, BusinessProfileDoc, LeadDoc } from '../types';
+import type {
+  BrowserTabSnapshot,
+  BusinessProfileDoc,
+  InfrastructureSnapshot,
+  LeadDoc,
+} from '../types';
 
 interface Props {
   uid: string;
@@ -37,6 +42,7 @@ export function BrowserWorkspaceView({ uid, leads, activeBusiness }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [executionMode, setExecutionMode] = useState<'LOCAL_CHROMIUM' | 'REMOTE_WS'>('LOCAL_CHROMIUM');
+  const [browserHealth, setBrowserHealth] = useState<InfrastructureSnapshot['browserHealth'] | null>(null);
 
   const activeTab = tabs.find((t) => t.tabId === activeTabId) || tabs[0] || null;
 
@@ -50,12 +56,15 @@ export function BrowserWorkspaceView({ uid, leads, activeBusiness }: Props) {
           tabs: BrowserTabSnapshot[];
           downloads?: Array<{ filename: string; bytes: number }>;
         }>('/api/browser/tabs'),
-        apiFetch<{ health?: { executionMode?: 'LOCAL_CHROMIUM' | 'REMOTE_WS' } }>('/api/browser/activity').catch(
+        apiFetch<{ health?: InfrastructureSnapshot['browserHealth'] }>('/api/browser/activity').catch(
           () => null
         ),
       ]);
-      if (activity?.health?.executionMode) {
-        setExecutionMode(activity.health.executionMode);
+      if (activity?.health) {
+        setBrowserHealth(activity.health);
+        if (activity.health.executionMode) {
+          setExecutionMode(activity.health.executionMode);
+        }
       }
       setTabs(data.tabs);
       setActiveTabId(data.activeTabId || data.tabs[0]?.tabId || null);
@@ -243,7 +252,20 @@ export function BrowserWorkspaceView({ uid, leads, activeBusiness }: Props) {
             Navigate websites, click live coordinates, upload files, and extract public intelligence.
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {browserHealth?.browserStatus && (
+            <span
+              className={`px-2.5 py-1 rounded-lg bg-[#11151E] border border-slate-800 text-[11px] font-mono ${
+                browserHealth.browserStatus === 'UNAVAILABLE' || browserHealth.browserStatus === 'ERROR'
+                  ? 'text-rose-400'
+                  : browserHealth.browserStatus === 'RUNNING' || browserHealth.browserStatus === 'CONNECTED_REMOTE'
+                  ? 'text-emerald-400'
+                  : 'text-blue-400'
+              }`}
+            >
+              {browserHealth.browserStatus}
+            </span>
+          )}
           <span className="px-2.5 py-1 rounded-lg bg-[#11151E] border border-slate-800 text-[11px] font-mono text-blue-400">
             {executionMode === 'REMOTE_WS' ? 'REMOTE WS' : 'LOCAL CHROMIUM'}
           </span>
@@ -264,6 +286,20 @@ export function BrowserWorkspaceView({ uid, leads, activeBusiness }: Props) {
           </button>
         </div>
       </div>
+
+      {(browserHealth?.lastError ||
+        browserHealth?.browserStatus === 'UNAVAILABLE' ||
+        browserHealth?.browserStatus === 'ERROR') && (
+        <div className="p-3 rounded-xl bg-rose-950/35 border border-rose-800/60 text-xs text-rose-200 flex items-start gap-2">
+          <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-mono font-semibold">
+              Browser Runtime: {browserHealth.browserStatus} ({browserHealth.currentOperation || 'idle'})
+            </div>
+            {browserHealth.lastError && <div className="mt-0.5">{browserHealth.lastError}</div>}
+          </div>
+        </div>
+      )}
 
       {/* Multi-Tab Strip */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">

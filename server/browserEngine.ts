@@ -3,8 +3,20 @@ import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { assertSafePublicUrl, resolveSafeUserPath } from './security.ts';
 
-const CHROMIUM_EXECUTABLE = '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell';
+const CHROMIUM_CANDIDATES = [
+  '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome',
+];
 const DOWNLOAD_BASE_DIR = '/tmp/handshake-scout-downloads';
+
+export type BrowserRuntimeStatus =
+  | 'READY'
+  | 'RUNNING'
+  | 'CONNECTED_REMOTE'
+  | 'UNAVAILABLE'
+  | 'ERROR';
 
 export interface ExtractedPageIntelligence {
   url: string;
@@ -58,6 +70,25 @@ interface UserBrowserSession {
 
 let sharedBrowser: Browser | null = null;
 const userSessions = new Map<string, UserBrowserSession>();
+let currentOperation = 'IDLE';
+let lastBrowserError: string | null = null;
+
+function resolveChromiumExecutable(): string | null {
+  for (const candidate of CHROMIUM_CANDIDATES) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  try {
+    const pwDefault = chromium.executablePath();
+    if (pwDefault && fs.existsSync(pwDefault)) {
+      return pwDefault;
+    }
+  } catch {
+    // ignore probe error
+  }
+  return null;
+}
 
 function validateRemoteWsEndpoint(raw: string): string {
   const parsed = new URL(raw.trim());
@@ -74,38 +105,44 @@ async function ensureBrowser(): Promise<Browser> {
 
   const remoteEndpoint = process.env.BROWSER_WS_ENDPOINT?.trim();
   if (remoteEndpoint) {
-    const validated = validateRemoteWsEndpoint(remoteEndpoint);
-    if (validated.startsWith('http://') || validated.startsWith('https://')) {
-      sharedBrowser = await chromium.connectOverCDP(validated, { timeout: 20000 });
-    } else {
-      sharedBrowser = await chromium.connect(validated, { timeout: 20000 });
-    }
-    return sharedBrowser;
-  }
-
-  const executablePath = fs.existsSync(CHROMIUM_EXECUTABLE) ? CHROMIUM_EXECUTABLE : undefined;
-  if (!executablePath) {
+    currentOperation = 'CONNECTING_REMOTE_BROWSER';
     try {
-      sharedBrowser = await chromium.launch({
-        headless: true,
-        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-      });
+      const validated = validateRemoteWsEndpoint(remoteEndpoint);
+      if (validated.startsWith('http://') || validated.startsWith('https://')) {
+        sharedBrowser = await chromium.connectOverCDP(validated, { timeout: 20000 });
+      } else {
+        sharedBrowser = await chromium.connect(validated, { timeout: 20000 });
+      }
+      lastBrowserError = null;
+      currentOperation = 'IDLE';
       return sharedBrowser;
     } catch (err) {
-      throw new Error(
-        `Local Chromium binary not found at ${CHROMIUM_EXECUTABLE} and fallback launch failed: ${
-          err instanceof Error ? err.message : String(err)
-        }. Configure BROWSER_WS_ENDPOINT or install Playwright Chromium.`
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      lastBrowserError = msg.slice(0, 400);
+      currentOperation = 'IDLE';
+      throw err;
     }
   }
 
-  sharedBrowser = await chromium.launch({
-    executablePath,
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-  });
-  return sharedBrowser;
+  const executablePath = resolveChromiumExecutable();
+  currentOperation = 'LAUNCHING_CHROMIUM';
+  try {
+    sharedBrowser = await chromium.launch({
+      ...(executablePath ? { executablePath } : {}),
+      headless: true,
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+    });
+    lastBrowserError = null;
+    currentOperation = 'IDLE';
+    return sharedBrowser;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    lastBrowserError = `Chromium launch failed: ${msg}`.slice(0, 400);
+    currentOperation = 'IDLE';
+    throw new Error(
+      `Browser engine unavailable (${executablePath || 'default path missing'}): ${msg}. Configure BROWSER_WS_ENDPOINT or install Playwright Chromium.`
+    );
+  }
 }
 
 async function getOrCreateSession(uid: string): Promise<UserBrowserSession> {
@@ -370,11 +407,20 @@ export async function navigateBrowserTab(
   const safeUrl = await assertSafePublicUrl(normalized);
 
   logTabActivity(tab, 'NAVIGATE', safeUrl.toString());
-  await tab.page.goto(safeUrl.toString(), {
-    waitUntil: 'domcontentloaded',
-    timeout: 22000,
-  });
-  await tab.page.waitForTimeout(700);
+  currentOperation = `NAVIGATING ${safeUrl.hostname}`;
+  try {
+    await tab.page.goto(safeUrl.toString(), {
+      waitUntil: 'domcontentloaded',
+      timeout: 22000,
+    });
+    await tab.page.waitForTimeout(700);
+    lastBrowserError = null;
+  } catch (err) {
+    lastBrowserError = (err instanceof Error ? err.message : String(err)).slice(0, 400);
+    throw err;
+  } finally {
+    currentOperation = 'IDLE';
+  }
 
   const finalUrl = tab.page.url();
   tab.history = tab.history.slice(0, tab.historyIndex + 1);
@@ -493,6 +539,9 @@ export interface BrowserHealthStatus {
   binaryExists: boolean;
   executablePath: string;
   browserConnected: boolean;
+  browserStatus: BrowserRuntimeStatus;
+  currentOperation: string;
+  lastError: string | null;
   activeContexts: number;
   activeTabs: number;
   executionMode: 'LOCAL_CHROMIUM' | 'REMOTE_WS';
@@ -500,20 +549,38 @@ export interface BrowserHealthStatus {
 }
 
 export function checkBrowserEngineHealth(): BrowserHealthStatus {
-  const binaryExists = fs.existsSync(CHROMIUM_EXECUTABLE);
+  const resolvedExecutable = resolveChromiumExecutable();
+  const binaryExists = Boolean(resolvedExecutable);
   const remoteConfigured = Boolean(process.env.BROWSER_WS_ENDPOINT?.trim());
+  const browserConnected = Boolean(sharedBrowser && sharedBrowser.isConnected());
+
   let activeTabs = 0;
   for (const session of userSessions.values()) {
     activeTabs += session.tabs.size;
   }
+
+  let browserStatus: BrowserRuntimeStatus = 'READY';
+  if (!binaryExists && !remoteConfigured) {
+    browserStatus = 'UNAVAILABLE';
+  } else if (lastBrowserError && !browserConnected) {
+    browserStatus = 'ERROR';
+  } else if (currentOperation !== 'IDLE') {
+    browserStatus = 'RUNNING';
+  } else if (remoteConfigured && browserConnected) {
+    browserStatus = 'CONNECTED_REMOTE';
+  } else if (browserConnected || binaryExists || remoteConfigured) {
+    browserStatus = 'READY';
+  }
+
   return {
     binaryExists: binaryExists || remoteConfigured,
     executablePath: remoteConfigured
       ? 'remote-ws-endpoint'
-      : binaryExists
-      ? CHROMIUM_EXECUTABLE
-      : 'playwright-default',
-    browserConnected: Boolean(sharedBrowser && sharedBrowser.isConnected()),
+      : resolvedExecutable || 'chromium-not-found',
+    browserConnected,
+    browserStatus,
+    currentOperation,
+    lastError: lastBrowserError,
     activeContexts: userSessions.size,
     activeTabs,
     executionMode: remoteConfigured ? 'REMOTE_WS' : 'LOCAL_CHROMIUM',
@@ -637,3 +704,16 @@ setInterval(() => {
     }
   }
 }, 5 * 60 * 1000).unref();
+
+export async function shutdownBrowserEngine(): Promise<void> {
+  for (const session of userSessions.values()) {
+    await session.context.close().catch(() => undefined);
+  }
+  userSessions.clear();
+  if (sharedBrowser) {
+    await sharedBrowser.close().catch(() => undefined);
+    sharedBrowser = null;
+  }
+  currentOperation = 'IDLE';
+}
+

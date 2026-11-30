@@ -21,6 +21,7 @@ import {
 } from '../lib/firestoreStore';
 import type {
   AgentConfigDoc,
+  AgentProviderPreference,
   BackgroundMissionJob,
   BusinessProfileDoc,
   LeadDoc,
@@ -30,7 +31,6 @@ import type {
   MissionTaskStep,
   NavSection,
   OrgSettingsDoc,
-  ProviderKey,
 } from '../types';
 
 interface Props {
@@ -140,9 +140,13 @@ export function CommandCenterView({
         tasks,
         agentConfigs: agents.map((a) => ({
           roleKey: a.roleKey,
-          preferredProvider: a.preferredProvider,
-          preferredModel: a.preferredModel,
+          preferredProvider: (a.preferredProvider as AgentProviderPreference) || 'auto',
+          preferredModel: a.preferredModel || 'auto',
+          fallbackProvider: (a.fallbackProvider as AgentProviderPreference) || 'auto',
         })),
+        providerPriorities: orgSettings?.providerPriorities,
+        allowAutoFailover: orgSettings?.allowAutoFailover ?? true,
+        monthlyBudgetUsd: orgSettings?.monthlyBudgetUsd ?? 0,
         analyticsContext: {
           totalLeads: leads.length,
           workerLeads: leads.filter((l) => l.prospectType === 'WORKER').length,
@@ -193,8 +197,12 @@ export function CommandCenterView({
           businessContext: bizCtx,
           memoryContext: memCtx,
           orgIdentity: orgIdCtx,
-          preferredProvider: (execAgent?.preferredProvider as ProviderKey) || 'gemini',
-          preferredModel: execAgent?.preferredModel || 'gemini-4-hydrogen',
+          preferredProvider: (execAgent?.preferredProvider as AgentProviderPreference) || 'auto',
+          preferredModel: execAgent?.preferredModel || 'auto',
+          fallbackProvider: (execAgent?.fallbackProvider as AgentProviderPreference) || 'auto',
+          providerPriorities: orgSettings?.providerPriorities,
+          allowAutoFailover: orgSettings?.allowAutoFailover ?? true,
+          monthlyBudgetUsd: orgSettings?.monthlyBudgetUsd ?? 0,
         }),
       });
 
@@ -578,6 +586,51 @@ export function CommandCenterView({
                     ))}
                   </div>
                 )}
+
+                {(() => {
+                  const switchLines = job?.providerSwitches?.length
+                    ? job.providerSwitches.map(
+                        (s) =>
+                          `[${new Date(s.timestamp).toLocaleTimeString()}] ${s.fromProvider} -> ${s.toProvider} [${s.status}]: ${s.reason}`
+                      )
+                    : mission.providerSwitches || [];
+                  const historyLines = job?.executionHistory?.length
+                    ? job.executionHistory.map(
+                        (h) =>
+                          `[${new Date(h.timestamp).toLocaleTimeString()}] ${h.event}${h.provider ? ` (${h.provider})` : ''}: ${h.detail}`
+                      )
+                    : mission.executionHistory || [];
+
+                  if (!switchLines.length && !historyLines.length) return null;
+                  return (
+                    <div className="border-t border-slate-800/80 pt-3 space-y-2.5 text-[11px] font-mono">
+                      {switchLines.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-amber-950/20 border border-amber-800/40 space-y-1 text-amber-200">
+                          <div className="text-amber-400 font-semibold">
+                            Provider Failover Trail ({switchLines.length})
+                          </div>
+                          {switchLines.slice(-4).map((line, i) => (
+                            <div key={i} className="truncate">
+                              {line}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {historyLines.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-[#090B10] border border-slate-800/80 space-y-1 text-slate-400 max-h-32 overflow-y-auto">
+                          <div className="text-slate-300 font-semibold">
+                            Execution Checkpoints ({historyLines.length})
+                          </div>
+                          {historyLines.slice(-8).map((line, i) => (
+                            <div key={i} className="truncate">
+                              {line}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}

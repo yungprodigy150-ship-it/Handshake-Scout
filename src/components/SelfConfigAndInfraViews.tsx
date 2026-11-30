@@ -22,6 +22,7 @@ import {
   appendExecutionLog,
   createDiscoveredTool,
   createSelfConfigReport,
+  isProviderHealthy,
   upsertIntegrationRecord,
 } from '../lib/firestoreStore';
 import type {
@@ -35,6 +36,7 @@ import type {
   OrgSettingsDoc,
   ProviderInventoryItem,
   SelfConfigReportDoc,
+  SupportingModelEntry,
 } from '../types';
 
 interface BrowserDocResult {
@@ -176,6 +178,8 @@ export function SelfConfigEngineView({
           category,
           customQuery: customQuery.trim() || undefined,
           openTopDocsInBrowser: openDocsInBrowser,
+          providerPriorities: orgSettings?.providerPriorities,
+          allowAutoFailover: orgSettings?.allowAutoFailover ?? true,
         }),
       });
 
@@ -222,7 +226,7 @@ export function SelfConfigEngineView({
     setImproving(true);
     setError(null);
     try {
-      const operationalProvidersCount = savedProviders.filter((p) => p.status === 'OPERATIONAL').length;
+      const operationalProvidersCount = savedProviders.filter((p) => isProviderHealthy(p.status)).length;
       const registeredToolsCount = tools.filter((t) => t.status === 'REGISTERED').length;
       const activeAccountsCount = accounts.filter((a) => a.status === 'ACTIVE').length;
 
@@ -240,6 +244,8 @@ export function SelfConfigEngineView({
           activeAccountsCount,
           leadsCount,
           missionsCount: missions.length,
+          providerPriorities: orgSettings?.providerPriorities,
+          allowAutoFailover: orgSettings?.allowAutoFailover ?? true,
         }),
       });
 
@@ -617,6 +623,7 @@ interface InfraDashboardProps {
   snapshot: InfrastructureSnapshot | null;
   providers: ProviderInventoryItem[];
   savedProviders: AIProviderDoc[];
+  supportingModels?: SupportingModelEntry[];
   integrations: IntegrationRecordDoc[];
   tools: DiscoveredToolDoc[];
   accounts: BrandAccountDoc[];
@@ -629,6 +636,7 @@ export function InfrastructureDashboardView({
   snapshot,
   providers,
   savedProviders,
+  supportingModels = [],
   integrations,
   tools,
   accounts,
@@ -681,11 +689,19 @@ export function InfrastructureDashboardView({
             <Globe className="w-4 h-4 text-blue-400" />
           </div>
           <div className="text-lg font-semibold text-white">
-            {snapshot?.browserHealth.binaryExists ? 'Chromium Ready' : 'Binary Missing'}
+            {snapshot?.browserHealth.browserStatus
+              ? `Chromium ${snapshot.browserHealth.browserStatus}`
+              : snapshot?.browserHealth.binaryExists
+              ? 'Chromium Ready'
+              : 'Binary Missing'}
           </div>
           <div className="text-xs font-mono text-slate-400 tabular-nums">
             {snapshot?.browserHealth.activeContexts ?? 0} ctx · {snapshot?.browserHealth.activeTabs ?? 0} tabs
+            {snapshot?.browserHealth.currentOperation ? ` · ${snapshot.browserHealth.currentOperation}` : ''}
           </div>
+          {snapshot?.browserHealth.lastError && (
+            <div className="text-[11px] text-rose-300 truncate">{snapshot.browserHealth.lastError}</div>
+          )}
         </div>
 
         <div className="bg-[#11151E] border border-slate-800/90 rounded-2xl p-5 space-y-2">
@@ -726,14 +742,27 @@ export function InfrastructureDashboardView({
 
       {/* AI Providers & Live Usage Telemetry */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold text-white">AI Providers, Models &amp; Usage Telemetry</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold text-white">
+              AI Providers ({providers.length}), Models &amp; Usage Telemetry
+            </h3>
+            <p className="text-xs font-mono text-slate-400 mt-0.5">
+              Supporting Registry: {snapshot?.summaryCounts?.supportingModelsCount ?? supportingModels.length} tracked ·{' '}
+              {snapshot?.summaryCounts?.verifiedFreeModelsCount ??
+                supportingModels.filter((m) => m.status === 'VERIFIED_FREE').length}{' '}
+              verified free ·{' '}
+              {snapshot?.summaryCounts?.deprecatedModelsCount ??
+                supportingModels.filter((m) => m.status === 'DEPRECATED').length}{' '}
+              deprecated
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => onNavigate('ai-provider-manager')}
             className="text-xs text-blue-400 hover:underline cursor-pointer"
           >
-            Manage Providers
+            Manage Providers &amp; Model Registry
           </button>
         </div>
 
@@ -741,23 +770,30 @@ export function InfrastructureDashboardView({
           {providers.map((p) => {
             const saved = savedProviders.find((s) => s.providerKey === p.providerKey);
             const usage = snapshot?.providerUsage.find((u) => u.providerKey === p.providerKey);
-            const status = saved?.status || usage?.lastStatus || (p.hasCredentials ? 'UNTESTED' : 'MISSING_CREDENTIALS');
+            const status =
+              usage?.lastStatus ||
+              saved?.status ||
+              p.status ||
+              (p.hasCredentials ? 'UNTESTED' : 'UNCONFIGURED');
+            const circuitState = usage?.circuitState || p.circuitState || saved?.circuitState || 'CLOSED';
 
             return (
               <div key={p.providerKey} className="bg-[#11151E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between text-xs font-mono">
                   <span
                     className={
-                      status === 'OPERATIONAL'
+                      isProviderHealthy(status)
                         ? 'text-emerald-400 font-semibold'
-                        : status === 'MISSING_CREDENTIALS'
-                        ? 'text-amber-400'
-                        : status === 'UNREACHABLE'
-                        ? 'text-rose-400'
+                        : status === 'DEGRADED' || status === 'RATE_LIMITED' || status === 'QUOTA_EXHAUSTED'
+                        ? 'text-amber-400 font-semibold'
+                        : status === 'AUTH_FAILED' || status === 'UNAVAILABLE' || status === 'UNREACHABLE'
+                        ? 'text-rose-400 font-semibold'
+                        : status === 'CONFIGURED'
+                        ? 'text-blue-400 font-semibold'
                         : 'text-slate-400'
                     }
                   >
-                    {status.replace(/_/g, ' ')}
+                    {status.replace(/_/g, ' ')} · CB: {circuitState}
                   </span>
                   <span className="text-slate-500">{p.costTier.replace(/_/g, ' ')}</span>
                 </div>
@@ -809,7 +845,7 @@ export function InfrastructureDashboardView({
           </div>
           {missingEnvVars.length === 0 ? (
             <p className="text-xs text-emerald-400">
-              All {snapshot?.envAudit?.length || 15} tracked environment variables are configured and valid.
+              All {snapshot?.envAudit?.length || 20} tracked environment variables are configured and valid.
             </p>
           ) : (
             <ul className="space-y-1.5 text-xs font-mono">

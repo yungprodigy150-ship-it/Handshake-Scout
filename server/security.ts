@@ -43,7 +43,10 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   return true;
 }
 
-export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+export async function assertSafePublicUrl(
+  rawUrl: string,
+  options?: { allowLoopback?: boolean }
+): Promise<URL> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -56,6 +59,18 @@ export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   }
 
   const hostname = parsed.hostname.toLowerCase();
+  const isLoopbackHost =
+    hostname === 'localhost' ||
+    hostname === 'localhost.localdomain' ||
+    hostname === 'ip6-localhost' ||
+    hostname === 'ip6-loopback' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1';
+
+  if (options?.allowLoopback && isLoopbackHost) {
+    return parsed;
+  }
+
   if (!hostname || BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
     throw new Error(`Navigation to internal host "${hostname}" is blocked.`);
   }

@@ -19,7 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/firebase';
-import { createBusinessProfile, updateBusinessProfile } from '../lib/firestoreStore';
+import { createBusinessProfile, isProviderHealthy, updateBusinessProfile } from '../lib/firestoreStore';
 import type {
   AgentConfigDoc,
   AIProviderDoc,
@@ -124,7 +124,7 @@ export function OperationsDashboardView({
     .filter((m) => m.category === 'RESEARCH' || m.category === 'STRATEGY')
     .slice(0, 4);
 
-  const operationalProviders = savedProviders.filter((p) => p.status === 'OPERATIONAL').length;
+  const operationalProviders = savedProviders.filter((p) => isProviderHealthy(p.status)).length;
 
   return (
     <div className="space-y-6">
@@ -420,9 +420,11 @@ export function OperationsDashboardView({
               </div>
               <div>
                 Browser Engine:{' '}
-                {browserActivity?.health.binaryExists
+                {browserActivity?.health.browserStatus
+                  ? `${browserActivity.health.executionMode === 'REMOTE_WS' ? 'Remote WS' : 'Local Chromium'} · ${browserActivity.health.browserStatus}`
+                  : browserActivity?.health.binaryExists
                   ? `${browserActivity.health.executionMode === 'REMOTE_WS' ? 'Remote WS' : 'Local Chromium'} Ready`
-                  : 'Check Runtime'}
+                  : 'Unavailable'}
               </div>
             </div>
           </div>

@@ -8,14 +8,23 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { rateLimit, requireAuth } from './server/auth.ts';
 import {
+  discoverAiProviderOptions,
   generateWithRouting,
+  getProviderRegistrySnapshot,
   inspectIntegrationStatus,
   inspectProviderInventory,
+  loadProviderRegistryFromDisk,
   runGroundedResearch,
   runStructuredInternetResearch,
   testProviderConnection,
+  type AgentProviderPreference,
   type ProviderKey,
+  type TaskCategory,
 } from './server/aiProviders.ts';
+import {
+  runRecurringProviderDiscovery,
+  startProviderDiscoveryScheduler,
+} from './server/providerDiscovery.ts';
 import {
   closeBrowserTab,
   controlBrowserTab,
@@ -28,6 +37,7 @@ import {
   searchWithBrowser,
 } from './server/browserEngine.ts';
 import {
+  AGENT_CAPABILITIES_CATALOG,
   executeMissionStep,
   planAutonomousMission,
   type PlannedTaskStep,
@@ -38,6 +48,7 @@ import {
   cancelBackgroundJob,
   enqueueBackgroundJob,
   listBackgroundJobs,
+  recoverInterruptedJobs,
   type JobExecutionMode,
   type JobPriority,
 } from './server/backgroundRunner.ts';
@@ -88,22 +99,62 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Grounded Intelligence Research (supports optional structured finding extraction)
+  app.get('/api/providers/discover', requireAuth, (_req, res) => {
+    res.json({ candidates: discoverAiProviderOptions() });
+  });
+
+  app.get('/api/providers/models', requireAuth, (_req, res) => {
+    res.json({
+      ...getProviderRegistrySnapshot(),
+      providers: inspectProviderInventory(),
+    });
+  });
+
+  app.post('/api/providers/discover-refresh', requireAuth, rateLimit(8, 60_000), async (req, res) => {
+    try {
+      const { verifyDocsWithBrowser } = req.body as { verifyDocsWithBrowser?: boolean };
+      const result = await runRecurringProviderDiscovery({
+        uid: req.authUser!.uid,
+        verifyDocsWithBrowser: Boolean(verifyDocsWithBrowser),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Recurring provider discovery failed.',
+      });
+    }
+  });
+
+  app.get('/api/agents/catalog', requireAuth, (_req, res) => {
+    res.json({ agents: AGENT_CAPABILITIES_CATALOG });
+  });
+
+  // Grounded Intelligence Research (supports optional structured finding extraction + fallback)
   app.post('/api/intelligence/research', requireAuth, rateLimit(15, 60_000), async (req, res) => {
     try {
-      const { query, systemInstruction, structured } = req.body as {
-        query?: string;
-        systemInstruction?: string;
-        structured?: boolean;
-      };
+      const { query, systemInstruction, structured, providerPriorities, allowAutoFailover, monthlyBudgetUsd } =
+        req.body as {
+          query?: string;
+          systemInstruction?: string;
+          structured?: boolean;
+          providerPriorities?: ProviderKey[];
+          allowAutoFailover?: boolean;
+          monthlyBudgetUsd?: number;
+        };
       if (!query || typeof query !== 'string' || !query.trim()) {
         res.status(400).json({ error: 'query is required.' });
         return;
       }
       const trimmed = query.trim().slice(0, 2000);
+      const researchOpts = {
+        uid: req.authUser!.uid,
+        providerPriorities,
+        allowAutoFailover,
+        monthlyBudgetUsd: typeof monthlyBudgetUsd === 'number' ? monthlyBudgetUsd : 0,
+      };
       const result = structured
-        ? await runStructuredInternetResearch(trimmed, systemInstruction)
-        : await runGroundedResearch(trimmed, systemInstruction);
+        ? await runStructuredInternetResearch(trimmed, systemInstruction, researchOpts)
+        : await runGroundedResearch(trimmed, systemInstruction, researchOpts);
       res.json(result);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Research failed.' });
@@ -119,13 +170,19 @@ async function startServer(): Promise<void> {
         preferredProvider,
         preferredModel,
         fallbackProvider,
+        providerPriorities,
+        taskCategory,
+        allowAutoFailover,
         monthlyBudgetUsd,
       } = req.body as {
         prompt?: string;
         systemInstruction?: string;
-        preferredProvider?: ProviderKey;
+        preferredProvider?: AgentProviderPreference;
         preferredModel?: string;
         fallbackProvider?: ProviderKey;
+        providerPriorities?: ProviderKey[];
+        taskCategory?: TaskCategory;
+        allowAutoFailover?: boolean;
         monthlyBudgetUsd?: number;
       };
       if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
@@ -138,6 +195,9 @@ async function startServer(): Promise<void> {
         preferredProvider,
         preferredModel,
         fallbackProvider,
+        providerPriorities,
+        taskCategory,
+        allowAutoFailover,
         monthlyBudgetUsd: typeof monthlyBudgetUsd === 'number' ? monthlyBudgetUsd : 0,
       });
       res.json(result);
@@ -149,15 +209,29 @@ async function startServer(): Promise<void> {
   // Autonomy Engine: Plan & Execute Steps
   app.post('/api/autonomy/plan', requireAuth, rateLimit(15, 60_000), async (req, res) => {
     try {
-      const { objective, businessContext, memoryContext, orgIdentity, preferredProvider, preferredModel } =
-        req.body as {
-          objective?: string;
-          businessContext?: string;
-          memoryContext?: string;
-          orgIdentity?: string;
-          preferredProvider?: ProviderKey;
-          preferredModel?: string;
-        };
+      const {
+        objective,
+        businessContext,
+        memoryContext,
+        orgIdentity,
+        preferredProvider,
+        preferredModel,
+        fallbackProvider,
+        providerPriorities,
+        allowAutoFailover,
+        monthlyBudgetUsd,
+      } = req.body as {
+        objective?: string;
+        businessContext?: string;
+        memoryContext?: string;
+        orgIdentity?: string;
+        preferredProvider?: AgentProviderPreference;
+        preferredModel?: string;
+        fallbackProvider?: ProviderKey;
+        providerPriorities?: ProviderKey[];
+        allowAutoFailover?: boolean;
+        monthlyBudgetUsd?: number;
+      };
       if (!objective || typeof objective !== 'string' || !objective.trim()) {
         res.status(400).json({ error: 'objective is required.' });
         return;
@@ -169,6 +243,10 @@ async function startServer(): Promise<void> {
         orgIdentity: String(orgIdentity || '').slice(0, 2000),
         preferredProvider,
         preferredModel,
+        fallbackProvider,
+        providerPriorities,
+        allowAutoFailover,
+        monthlyBudgetUsd: typeof monthlyBudgetUsd === 'number' ? monthlyBudgetUsd : 0,
       });
       res.json(plan);
     } catch (err) {
@@ -188,6 +266,10 @@ async function startServer(): Promise<void> {
         approved,
         preferredProvider,
         preferredModel,
+        fallbackProvider,
+        providerPriorities,
+        allowAutoFailover,
+        monthlyBudgetUsd,
         analyticsContext,
       } = req.body as {
         objective?: string;
@@ -196,8 +278,12 @@ async function startServer(): Promise<void> {
         orgIdentity?: string;
         priorStepOutputs?: string;
         approved?: boolean;
-        preferredProvider?: ProviderKey;
+        preferredProvider?: AgentProviderPreference;
         preferredModel?: string;
+        fallbackProvider?: ProviderKey;
+        providerPriorities?: ProviderKey[];
+        allowAutoFailover?: boolean;
+        monthlyBudgetUsd?: number;
         analyticsContext?: Record<string, number>;
       };
 
@@ -216,6 +302,10 @@ async function startServer(): Promise<void> {
         approved: Boolean(approved),
         preferredProvider,
         preferredModel,
+        fallbackProvider,
+        providerPriorities,
+        allowAutoFailover,
+        monthlyBudgetUsd: typeof monthlyBudgetUsd === 'number' ? monthlyBudgetUsd : 0,
         analyticsContext,
       });
       res.json(result);
@@ -224,7 +314,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Server-Side Background Autonomy Job Queue (Priority, Parallel Steps, Retries, Approvals)
+  // Server-Side Background Autonomy Job Queue (Durable Journal, Priority, Parallel Steps, Retries, Approvals)
   app.get('/api/autonomy/jobs', requireAuth, (req, res) => {
     res.json({ jobs: listBackgroundJobs(req.authUser!.uid) });
   });
@@ -242,6 +332,9 @@ async function startServer(): Promise<void> {
         orgIdentity,
         tasks,
         agentConfigs,
+        providerPriorities,
+        allowAutoFailover,
+        monthlyBudgetUsd,
         analyticsContext,
       } = req.body as {
         missionId?: string;
@@ -252,7 +345,15 @@ async function startServer(): Promise<void> {
         businessContext?: string;
         orgIdentity?: string;
         tasks?: PlannedTaskStep[];
-        agentConfigs?: Array<{ roleKey: string; preferredProvider: string; preferredModel: string }>;
+        agentConfigs?: Array<{
+          roleKey: string;
+          preferredProvider: string;
+          preferredModel: string;
+          fallbackProvider?: string;
+        }>;
+        providerPriorities?: ProviderKey[];
+        allowAutoFailover?: boolean;
+        monthlyBudgetUsd?: number;
         analyticsContext?: Record<string, number>;
       };
 
@@ -272,6 +373,9 @@ async function startServer(): Promise<void> {
         orgIdentity: String(orgIdentity || ''),
         tasks,
         agentConfigs,
+        providerPriorities,
+        allowAutoFailover,
+        monthlyBudgetUsd: typeof monthlyBudgetUsd === 'number' ? monthlyBudgetUsd : 0,
         analyticsContext,
       });
 
@@ -423,16 +527,35 @@ async function startServer(): Promise<void> {
   // Autonomous Free Infrastructure Research (Grounded Search + Optional Chromium Docs Inspection)
   app.post('/api/self-config/research-infra', requireAuth, rateLimit(10, 60_000), async (req, res) => {
     try {
-      const { category, customQuery, openTopDocsInBrowser } = req.body as {
+      const {
+        category,
+        customQuery,
+        openTopDocsInBrowser,
+        preferredProvider,
+        preferredModel,
+        fallbackProvider,
+        providerPriorities,
+        allowAutoFailover,
+      } = req.body as {
         category?: InfraResearchCategory;
         customQuery?: string;
         openTopDocsInBrowser?: boolean;
+        preferredProvider?: AgentProviderPreference;
+        preferredModel?: string;
+        fallbackProvider?: ProviderKey;
+        providerPriorities?: ProviderKey[];
+        allowAutoFailover?: boolean;
       };
       const result = await researchFreeInfrastructure({
         uid: req.authUser!.uid,
         category: category || 'ALL',
         customQuery: customQuery?.slice(0, 600),
         openTopDocsInBrowser: Boolean(openTopDocsInBrowser),
+        preferredProvider,
+        preferredModel,
+        fallbackProvider,
+        providerPriorities,
+        allowAutoFailover,
       });
       res.json(result);
     } catch (err) {
@@ -451,15 +574,25 @@ async function startServer(): Promise<void> {
         activeAccountsCount: number;
         leadsCount: number;
         missionsCount: number;
+        preferredProvider: AgentProviderPreference;
+        preferredModel: string;
+        fallbackProvider: ProviderKey;
+        providerPriorities: ProviderKey[];
+        allowAutoFailover: boolean;
       }>;
       const result = await runSelfImprovementAudit({
         monthlyBudgetUsd: Number(body.monthlyBudgetUsd) || 0,
-        providersCount: Number(body.providersCount) || 6,
+        providersCount: Number(body.providersCount) || inspectProviderInventory().length,
         operationalProvidersCount: Number(body.operationalProvidersCount) || 0,
         registeredToolsCount: Number(body.registeredToolsCount) || 0,
         activeAccountsCount: Number(body.activeAccountsCount) || 0,
         leadsCount: Number(body.leadsCount) || 0,
         missionsCount: Number(body.missionsCount) || 0,
+        preferredProvider: body.preferredProvider,
+        preferredModel: body.preferredModel,
+        fallbackProvider: body.fallbackProvider,
+        providerPriorities: body.providerPriorities,
+        allowAutoFailover: body.allowAutoFailover,
       });
       res.json(result);
     } catch (err) {
@@ -470,18 +603,49 @@ async function startServer(): Promise<void> {
   // Digital Identity Suite Blueprint Generator (6 Core Presence Accounts)
   app.post('/api/identity/prepare-suite', requireAuth, rateLimit(10, 60_000), async (req, res) => {
     try {
-      const { orgName, transparencyDisclosure, businessContext } = req.body as {
+      const {
+        orgName,
+        officialEmail,
+        websiteUrl,
+        socialAccounts,
+        contactInfo,
+        transparencyDisclosure,
+        businessContext,
+        preferredProvider,
+        preferredModel,
+        fallbackProvider,
+        providerPriorities,
+        allowAutoFailover,
+      } = req.body as {
         orgName?: string;
+        officialEmail?: string;
+        websiteUrl?: string;
+        socialAccounts?: string[];
+        contactInfo?: string;
         transparencyDisclosure?: string;
         businessContext?: string;
+        preferredProvider?: AgentProviderPreference;
+        preferredModel?: string;
+        fallbackProvider?: ProviderKey;
+        providerPriorities?: ProviderKey[];
+        allowAutoFailover?: boolean;
       };
       const result = await prepareDigitalIdentitySuite({
         orgName: String(orgName || 'Handshake Scout').slice(0, 120),
+        officialEmail: officialEmail?.slice(0, 200),
+        websiteUrl: websiteUrl?.slice(0, 500),
+        socialAccounts: Array.isArray(socialAccounts) ? socialAccounts.slice(0, 15) : undefined,
+        contactInfo: contactInfo?.slice(0, 500),
         transparencyDisclosure: String(
           transparencyDisclosure ||
             'Operated by Handshake Scout, an autonomous AI digital growth representative.'
         ).slice(0, 600),
         businessContext: String(businessContext || 'Handshake flexible staffing marketplace').slice(0, 2000),
+        preferredProvider,
+        preferredModel,
+        fallbackProvider,
+        providerPriorities,
+        allowAutoFailover,
       });
       res.json(result);
     } catch (err) {
@@ -586,6 +750,18 @@ async function startServer(): Promise<void> {
       });
     }
   }
+
+  // Restore persisted Supporting Model Registry, telemetry, & circuit breakers before job recovery
+  loadProviderRegistryFromDisk();
+
+  // Recover any interrupted persisted background missions from disk journal
+  const recovered = recoverInterruptedJobs();
+  if (recovered.length > 0) {
+    console.log(`Recovered ${recovered.length} persisted background job(s) from disk journal.`);
+  }
+
+  // Start recurring zero-cost provider & model catalog discovery (5s after boot, then every 6h)
+  startProviderDiscoveryScheduler();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Handshake Scout server listening on http://0.0.0.0:${PORT}`);
